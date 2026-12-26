@@ -84,8 +84,53 @@ class HomeboxClient:
     async def tags(self) -> list[dict[str, Any]]:
         return await self._request("GET", "/tags")
 
-    async def create_tag(self, name: str) -> dict[str, Any]:
-        return await self._request("POST", "/tags", json={"name": name})
+    async def create_tag(self, name: str, **extra: Any) -> dict[str, Any]:
+        return await self._request("POST", "/tags", json={"name": name, **extra})
+
+    async def update_tag(self, tag_id: str, tag: dict[str, Any]) -> None:
+        await self._request("PUT", f"/tags/{tag_id}", json={**tag, "id": tag_id})
+
+    async def delete_tag(self, tag_id: str) -> None:
+        await self._request("DELETE", f"/tags/{tag_id}")
+
+    async def locations(self) -> list[dict[str, Any]]:
+        result = await self._request(
+            "GET", "/entities", params={"isLocation": "true"}
+        )
+        return result["items"]
+
+    async def delete_entity(self, entity_id: str) -> None:
+        await self._request("DELETE", f"/entities/{entity_id}")
+
+    async def delete_maintenance(self, entry_id: str) -> None:
+        await self._request("DELETE", f"/maintenance/{entry_id}")
+
+    async def qrcode(self, data: str) -> tuple[bytes, str]:
+        return await self._request("GET", "/qrcode", params={"data": data}, raw=True)
+
+    async def update_attachment(
+        self, item_id: str, attachment_id: str, values: dict[str, Any]
+    ) -> None:
+        await self._request(
+            "PUT", f"/entities/{item_id}/attachments/{attachment_id}", json=values
+        )
+
+    async def delete_attachment(self, item_id: str, attachment_id: str) -> None:
+        await self._request(
+            "DELETE", f"/entities/{item_id}/attachments/{attachment_id}"
+        )
+
+    async def add_link(self, item_id: str, url: str, title: str, kind: str) -> None:
+        await self._request(
+            "POST",
+            f"/entities/{item_id}/attachments/external",
+            json={
+                "source_type": "link",
+                "external_id": url,
+                "title": title,
+                "attachment_type": kind,
+            },
+        )
 
     async def entity_types(self) -> list[dict[str, Any]]:
         return await self._request("GET", "/entity-types")
@@ -134,14 +179,17 @@ class HomeboxClient:
             return kinds[0]["id"]
         raise HomeboxError("Homebox has no entity type for that")
 
-    async def create_location(self, name: str) -> dict[str, Any]:
+    async def create_location(
+        self, name: str, parent_id: str | None = None, type_id: str | None = None
+    ) -> dict[str, Any]:
         return await self._request(
             "POST",
             "/entities",
             json={
                 "name": name,
                 "quantity": 1,
-                "entityTypeId": await self._type_id(True),
+                "entityTypeId": type_id or await self._type_id(True),
+                **({"parentId": parent_id} if parent_id else {}),
             },
         )
 
@@ -199,6 +247,10 @@ class HomeboxClient:
             body["locationId"] = current["locationId"]
 
         changes = dict(changes)
+        # An empty parent means "move to the top level"
+        if "parentId" in changes and not changes["parentId"]:
+            del changes["parentId"]
+            body.pop("parentId", None)
         if location := changes.pop("locationId", None):
             # An item inside another item keeps that parent
             inside_item = parent and not (parent.get("entityType") or {}).get(
@@ -222,11 +274,16 @@ class HomeboxClient:
             "GET", f"/entities/{item_id}/attachments/{attachment_id}", raw=True
         )
 
-    async def upload_photo(
-        self, item_id: str, filename: str, data: bytes, content_type: str
+    async def upload(
+        self,
+        item_id: str,
+        filename: str,
+        data: bytes,
+        content_type: str,
+        kind: str,
     ) -> None:
         form = aiohttp.FormData()
         form.add_field("file", data, filename=filename, content_type=content_type)
-        form.add_field("type", "photo")
+        form.add_field("type", kind)
         form.add_field("name", filename)
         await self._request("POST", f"/entities/{item_id}/attachments", data=form)

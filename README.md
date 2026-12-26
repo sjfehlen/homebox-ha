@@ -6,8 +6,12 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 
 ## What you get
 
-- **Panel:** overview, searchable items, places, upkeep and devices. Add and edit items, add
-  photos, schedule maintenance and mark it done.
+- **Panel:** overview, searchable items, places, upkeep and devices.
+  - Add, edit and delete items, including their custom fields.
+  - Add, rename, move and delete rooms and containers such as storage tubs.
+  - Keep photos, receipts, manuals, warranty files and web links with an item.
+  - Schedule, edit and delete maintenance, and manage tags.
+  - Download QR labels that open an item or a place in Homebox.
 - **Device sync:** link Home Assistant devices to Homebox items, or add a device as a new item
   with its maker, model, serial number and area.
 - **Sensors:** items, locations, total value, insured value, warranties ending and maintenance due.
@@ -38,12 +42,15 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 
 Nothing changes until you ask for it.
 
-- Items are **never deleted** for you. The one exception: if adding a new item fails half way,
-  the half-made item is removed.
+- Deleting happens **only in the panel, after a confirmation**. No action or automation can
+  delete anything, and a room or tub with something in it can't be deleted. (If adding a new item
+  fails half way, the half-made item is also removed.)
 - Editing an item sends what you changed and keeps everything else.
 - Linking a device fills only blank maker, model and serial fields, and stores the device in a
   custom field called `Home Assistant`.
 - Turn off **Allow changes to Homebox** in the integration's options to make it read-only.
+- QR labels open the server address you set up with. If your phone reaches Homebox at another
+  address, put it in the **Address QR labels open** option before printing.
 
 The panel is admin-only by default. If you open it to everyone, every Home Assistant user can see
 the inventory and, unless editing is off, change it.

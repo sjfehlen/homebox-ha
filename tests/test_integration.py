@@ -325,10 +325,10 @@ async def test_photos(hass, server, entry, ws, hass_client):
     )
     assert response.status == 200, await response.text()
     photo = (await ws("item", item_id=item_id))["result"]["photos"][0]
-    response = await client.get(f"{base}/photo/{item_id}/{photo}")
+    response = await client.get(f"{base}/file/{item_id}/{photo}")
     assert response.status == 200
     assert response.content_type == "image/png"
-    traversal = await client.get(f"{base}/photo/..%2F..%2Fusers/{photo}")
+    traversal = await client.get(f"{base}/file/..%2F..%2Fusers/{photo}")
     assert traversal.status in (400, 404)
 
 
@@ -358,3 +358,98 @@ async def test_unload(hass, server, entry):
     assert "homebox_ha" in hass.data["frontend_panels"]
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert "homebox_ha" not in hass.data["frontend_panels"]
+
+
+async def test_rooms_and_tubs(hass, server, entry, ws):
+    async def save(name, parent="", **extra):
+        result = await ws("save_location", name=name, parent_id=parent, **extra)
+        assert result["success"], result
+        return result["result"]
+
+    def places():
+        return {x["name"]: x for x in entry.runtime_data.data["locations"]}
+
+    office = await save("Office 2")
+    room = await save("Rack Room", office)
+    tub = await save("Tub 01", room)
+    assert places()["Tub 01"]["path"] == "Office 2 / Rack Room / Tub 01"
+    assert not (
+        await ws("save_location", location_id=office, name="Office 2", parent_id=tub)
+    )["success"]
+    await save("Server Room 2", location_id=room)  # to the top, renamed
+    assert places()["Tub 01"]["path"] == "Server Room 2 / Tub 01"
+    assert not (await ws("delete_location", location_id=room))["success"]
+    assert not (await ws("delete_item", item_id=room))["success"]
+    assert (await ws("delete_location", location_id=tub))["success"]
+    assert (await ws("delete_location", location_id=room))["success"]
+    assert "Server Room 2" not in places()
+
+
+async def test_documents_fields_and_deleting(hass, server, entry, ws, hass_client):
+    location = entry.runtime_data.data["locations"][0]["id"]
+    tv = device(hass)
+    item_id = (await ws("import", device_id=tv.id, location_id=location))["result"]
+
+    fields = [{"type": "text", "name": "VIN", "textValue": "123"}]
+    assert (await ws("save_item", item_id=item_id, changes={"fields": fields}))[
+        "success"
+    ]
+    saved = {f["name"]: f["textValue"] for f in (await detail(hass, server, item_id))["fields"]}
+    assert saved == {"VIN": "123", "Home Assistant": tv.id}
+
+    client = await hass_client()
+    base = f"/api/{DOMAIN}/{entry.entry_id}"
+    response = await client.post(
+        f"{base}/upload/{item_id}",
+        data={"file": _file(b"<script>alert(1)</script>", "r.html"), "kind": "receipt"},
+    )
+    assert response.status == 200, await response.text()
+    result = await ws(
+        "add_link", item_id=item_id, url="https://example.com/m", title="Manual", kind="manual"
+    )
+    assert result["success"], result
+    files = (await ws("item", item_id=item_id))["result"]["attachments"]
+    receipt = next(f for f in files if f["type"] == "receipt")
+    response = await client.get(f"{base}/file/{item_id}/{receipt['id']}")
+    assert response.content_type == "application/octet-stream"
+    assert response.headers["Content-Disposition"].startswith("attachment")
+    result = await ws(
+        "save_attachment",
+        item_id=item_id,
+        attachment_id=receipt["id"],
+        title="Store receipt",
+        kind="warranty",
+        primary=False,
+    )
+    assert result["success"], result
+    result = await ws("delete_attachment", item_id=item_id, attachment_id=receipt["id"])
+    assert result["success"], result
+    assert len((await ws("item", item_id=item_id))["result"]["attachments"]) == 1
+
+    response = await client.get(f"{base}/qr/{item_id}")
+    assert response.status == 200 and response.content_type == "image/jpeg"
+
+    await ws("add_maintenance", item_id=item_id, name="Dust", date="2030-01-01")
+    entry_id = entry.runtime_data.data["maintenance"][0]["id"]
+    result = await ws(
+        "save_maintenance",
+        maintenance_id=entry_id,
+        name="Clean",
+        description="",
+        scheduled="2030-02-02",
+        completed="",
+        cost=3,
+    )
+    assert result["success"], result
+    assert entry.runtime_data.data["maintenance"][0]["name"] == "Clean"
+    assert (await ws("delete_maintenance", maintenance_id=entry_id))["success"]
+    assert not entry.runtime_data.data["maintenance"]
+
+    assert (await ws("save_tag", name="Temp", color="#112233"))["success"]
+    tag = next(t for t in entry.runtime_data.data["tags"] if t["name"] == "Temp")
+    assert (await ws("save_tag", tag_id=tag["id"], name="Temp 2", color=""))["success"]
+    assert (await ws("delete_tag", tag_id=tag["id"]))["success"]
+    assert not any(t["id"] == tag["id"] for t in entry.runtime_data.data["tags"])
+
+    assert (await ws("delete_item", item_id=item_id))["success"]
+    assert entry.runtime_data.data["items"] == []

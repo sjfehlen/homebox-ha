@@ -13,6 +13,8 @@ const IDLE = 5 * 60 * 1000; // after this long untouched the panel goes home
 const PAGE = 60;
 const STATE_KEY = "homeboxPanel"; // our part of history.state
 
+const KINDS = [["receipt", "Receipt"], ["manual", "Manual"], ["warranty", "Warranty"], ["photo", "Photo"], ["attachment", "Other"]];
+
 const esc = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -84,6 +86,12 @@ dialog label > input:not([type=checkbox]), dialog label > select, dialog label >
 dialog label.check { display:flex; gap:10px; align-items:center; min-height:40px; font-size:15px; color:var(--primary-text-color); }
 dialog label.check input { width:20px; min-height:20px; }
 .two { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+.fields { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:6px 0; }
+a.act { display:inline-flex; align-items:center; text-decoration:none; color:var(--primary-color); border:1px solid var(--divider-color); margin-right:8px; }
+.danger { color:var(--error-color, #db4437); margin-right:auto; }
+.qr { display:block; width:220px; max-width:100%; margin:0 auto; background:#fff; }
+.dialog-list { border:1px solid var(--divider-color); border-radius:8px; margin:6px 0; }
+.dialog-list .item { min-height:44px; padding:6px 10px; }
 .photos { display:flex; gap:8px; overflow-x:auto; }
 .photos img { height:110px; border-radius:8px; }
 .buttons { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-top:16px; }
@@ -222,7 +230,10 @@ class HomeboxPanel extends HTMLElement {
   }
 
   _photo(itemId, attachmentId) {
-    const url = `/api/homebox_ha/${this._data.entry_id}/photo/${itemId}/${attachmentId}`;
+    return this._photo_url(`/api/homebox_ha/${this._data.entry_id}/file/${itemId}/${attachmentId}`);
+  }
+
+  _photo_url(url) {
     if (!this._photos.has(url)) {
       this._photos.set(
         url,
@@ -300,6 +311,7 @@ class HomeboxPanel extends HTMLElement {
     const $ = (s) => this.shadowRoot.querySelector(s);
     this._main = $("main");
     this._dialog = $("dialog");
+    this._toastEl = $(".toast");
     this._menu = $("ha-menu-button");
     this._menu.hass = this._hass;
     this._menu.narrow = this._narrow;
@@ -324,7 +336,8 @@ class HomeboxPanel extends HTMLElement {
       this._limit = PAGE;
       this._renderResults();
     });
-    this._dialog.addEventListener("input", () => (this._dirty = true));
+    // Picking a file uploads it straight away, so it leaves nothing unsaved
+    this._dialog.addEventListener("input", (e) => !e.target.matches('input[type="file"], .kind') && (this._dirty = true));
     this._dialog.addEventListener("close", () => (this._dirty = false));
   }
 
@@ -400,7 +413,7 @@ class HomeboxPanel extends HTMLElement {
       <input type="search" data-filter="search" placeholder="Search name, maker, model, serial" value="${esc(this._filter.search)}">
       <select data-filter="location" aria-label="Location">${this._options(data.locations, this._filter.location, "All locations", "path")}</select>
       <select data-filter="tag" aria-label="Tag">${this._options(data.tags, this._filter.tag, "All tags")}</select>
-      ${data.allow_edits ? `<button class="act solid" data-action="add">Add item</button>` : ""}
+      ${data.allow_edits ? `<button class="act solid" data-action="add">Add item</button><button class="act" data-action="tags">Tags</button>` : ""}
     </div><div class="results"></div>`;
   }
 
@@ -440,16 +453,20 @@ class HomeboxPanel extends HTMLElement {
       const indent = l.path.split(" / ").length - 1;
       return `<div class="row"><button class="item" data-action="place" data-id="${esc(l.id)}">
         <span class="grow" style="padding-left:${indent * 18}px">${esc(l.name)}<div class="sub">${items.length} item${items.length === 1 ? "" : "s"}</div></span>
-        <span class="amount">${total ? this._money(total) : ""}</span></button></div>`;
+        <span class="amount">${total ? this._money(total) : ""}</span></button>
+        ${data.allow_edits ? `<button class="act" data-action="edit-place" data-id="${esc(l.id)}">Edit</button>` : ""}</div>`;
     });
-    return this._list(rows, "No locations yet.");
+    const bar = `<div class="toolbar">${data.allow_edits ? `<button class="act solid" data-action="add-place">Add room or tub</button>` : ""}
+      ${data.locations.length ? `<button class="act" data-action="labels">QR labels</button>` : ""}</div>`;
+    return bar + this._list(rows, "No locations yet.");
   }
 
   _maintenanceRow(data, m) {
     const when = m.completed ? `Done ${day(m.completed)}` : `Due ${day(m.scheduled)}`;
     const done = !m.completed && data.allow_edits ? `<button class="act" data-action="complete" data-id="${esc(m.id)}">Done</button>` : "";
     return `<div class="row"><button class="item" data-action="item" data-id="${esc(m.item_id)}">
-      <span class="grow">${esc(m.name)}<div class="sub">${esc(m.item)} · ${when}</div></span></button>${done}</div>`;
+      <span class="grow">${esc(m.name)}<div class="sub">${esc(m.item)} · ${when}</div></span></button>${done}
+      ${data.allow_edits ? `<button class="act" data-action="edit-maintenance" data-id="${esc(m.id)}">Edit</button>` : ""}</div>`;
   }
 
   _tab_upkeep(data) {
@@ -510,7 +527,9 @@ class HomeboxPanel extends HTMLElement {
       if (!submit) return;
       const button = e.target.querySelector(".solid");
       button.disabled = true;
-      if (await submit(new FormData(e.target), e.target)) d.close();
+      const result = await submit(new FormData(e.target), e.target);
+      if (result === "keep") return void (button.disabled = false);
+      if (result) d.close();
       else button.disabled = false;
     });
     this._dirty = false;
@@ -536,13 +555,22 @@ class HomeboxPanel extends HTMLElement {
     const tags = new Set((v.tags || []).map((t) => t.id));
     const location = v.location?.id || (this._filter.location && !id ? this._filter.location : "");
     const fields = (v.fields || []).filter((f) => f.name !== "Home Assistant");
+    this._fields = fields;
     const photos = item?.photos.length
       ? `<div class="photos">${item.photos.map((p) => `<img alt="Photo" data-photo="${esc(item.id)}/${esc(p)}">`).join("")}</div>`
       : "";
-    const extras = item
-      ? `${fields.map((f) => `<div class="sub">${esc(f.name)}: ${esc(f.textValue || f.numberValue || (f.booleanValue ? "Yes" : ""))}</div>`).join("")}
-         ${data.allow_edits ? `<label>Add a photo<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-item="${esc(item.id)}"></label>
-         <div class="actions"><button type="button" class="act" data-action="schedule" data-id="${esc(item.id)}">Schedule maintenance</button></div>` : ""}`
+    const fieldInput = (f, i) =>
+      f.type === "boolean" ? `<label class="check"><input type="checkbox" data-field="${i}" ${f.booleanValue ? "checked" : ""} ${off}>${esc(f.name)}</label>`
+      : f.type === "time" ? `<div class="sub">${esc(f.name)}</div>`
+      : `<label>${esc(f.name)}<input data-field="${i}" type="${f.type === "number" ? "number" : "text"}" value="${esc(f.type === "number" ? f.numberValue : f.textValue)}" ${off}></label>`;
+    const custom = `<div class="two">${fields.map(fieldInput).join("")}</div><div class="new-fields"></div>
+      ${data.allow_edits ? `<button type="button" class="act" data-action="add-field">Add a field</button>` : ""}`;
+    const extras = item ? this._documents(data, item) + this._itemMaintenance(data, item) : "";
+    const actions = item
+      ? `<div class="actions">
+          ${data.allow_edits ? `<button type="button" class="act danger" data-action="delete-item" data-id="${esc(item.id)}">Delete item</button>` : ""}
+          <button type="button" class="act" data-action="qr" data-id="${esc(item.id)}">QR label</button>
+          ${data.allow_edits ? `<button type="button" class="act" data-action="schedule" data-id="${esc(item.id)}">Schedule maintenance</button>` : ""}</div>`
       : "";
     this._open(
       id ? v.name : "New item",
@@ -559,7 +587,7 @@ class HomeboxPanel extends HTMLElement {
       ${data.tags.length ? `<div class="label">Tags</div><div class="two">${data.tags.map((t) => `<label class="check"><input type="checkbox" name="tag" value="${esc(t.id)}" ${tags.has(t.id) ? "checked" : ""} ${off}>${esc(t.name)}</label>`).join("")}</div>` : ""}
       <label>Description<textarea name="description" rows="2" ${off}>${esc(v.description)}</textarea></label>
       <label>Notes<textarea name="notes" rows="3" ${off}>${esc(v.notes)}</textarea></label>
-      ${extras}`,
+      ${custom}${extras}${actions}`,
       data.allow_edits &&
         (async (form, element) => {
           // Send only what was changed, so an edit made elsewhere survives
@@ -577,6 +605,22 @@ class HomeboxPanel extends HTMLElement {
           const boxes = [...element.querySelectorAll('[name="tag"]')];
           if (!id || boxes.some(changed)) changes.tagIds = form.getAll("tag");
           if (!changes.locationId) delete changes.locationId;
+          const edited = [...element.querySelectorAll("[data-field]")];
+          const added = [...element.querySelectorAll(".new-field")]
+            .map((row) => ({ type: "text", name: row.children[0].value.trim(), textValue: row.children[1].value.trim() }))
+            .filter((f) => f.name);
+          if (added.length || edited.some(changed)) {
+            const values = this._fields.map((f) => ({ ...f }));
+            edited.forEach((el) => {
+              const f = values[el.dataset.field];
+              if (f.type === "boolean") f.booleanValue = el.checked;
+              else if (f.type === "number") f.numberValue = Math.round(Number(el.value || 0));
+              else f.textValue = el.value.trim();
+            });
+            changes.fields = [...values, ...added].map(({ id: fid, type, name, textValue, numberValue, booleanValue }) => ({
+              ...(fid && { id: fid }), type, name, textValue: textValue || "", numberValue: numberValue || 0, booleanValue: !!booleanValue,
+            }));
+          }
           if (!id && !changes.name) return this._toast("Give the item a name") && false;
           if (changes.name === "") return this._toast("The name can't be empty") && false;
           if (id && !Object.keys(changes).length) return true;
@@ -584,21 +628,228 @@ class HomeboxPanel extends HTMLElement {
         })
     );
     this._fillPhotos(this._dialog);
+    this._item = item;
     this._dialog.querySelector('input[type="file"]')?.addEventListener("change", (e) => this._upload(e.target));
+  }
+
+  _documents(data, item) {
+    const rows = (item.attachments || []).map((a) => {
+      const link = /^https?:\/\//i.test(a.path || "");
+      const open = link
+        ? `<a class="act" href="${esc(a.path)}" target="_blank" rel="noreferrer">Open</a>`
+        : `<button type="button" class="act" data-action="download" data-id="${esc(a.id)}">Download</button>`;
+      return `<div class="row"><span class="item"><span class="grow">${esc(a.title || "File")}<div class="sub">${esc(KINDS.find(([k]) => k === a.type)?.[1] || a.type)}${a.primary ? " · main photo" : ""}</div></span></span>
+        ${open}${data.allow_edits ? `<button type="button" class="act" data-action="edit-file" data-id="${esc(a.id)}">Edit</button>` : ""}</div>`;
+    });
+    const add = data.allow_edits
+      ? `<div class="two"><label>Add a file as<select class="kind">${KINDS.map(([k, label]) => `<option value="${k}">${label}</option>`).join("")}</select></label>
+          <label>File<input type="file" data-item="${esc(item.id)}"></label></div>
+         <button type="button" class="act" data-action="add-link" data-id="${esc(item.id)}">Add a web link</button>`
+      : "";
+    return `<h4>Documents and photos</h4>${rows.length ? `<div class="dialog-list">${rows.join("")}</div>` : ""}${add}`;
+  }
+
+  _itemMaintenance(data, item) {
+    const rows = data.maintenance.filter((m) => m.item_id === item.id).map((m) => this._maintenanceRow(data, m));
+    return rows.length ? `<h4>Maintenance</h4><div class="dialog-list">${rows.join("")}</div>` : "";
+  }
+
+  // Going elsewhere from a dialog would throw away what was typed
+  _unsaved() {
+    if (!this._dirty || !this._dialog.open) return false;
+    this._toast("Save or cancel your changes first");
+    return true;
+  }
+
+  _confirm(title, text, run) {
+    this._open(title, `<p>${esc(text)}</p>`, run, "Delete");
+  }
+
+  async _download(attachmentId) {
+    const path = `/api/homebox_ha/${this._data.entry_id}/file/${this._item.id}/${attachmentId}`;
+    try {
+      // A signed address also works where the app hands downloads to the system
+      const signed = await this._hass.callWS({ type: "auth/sign_path", path, expires: 60 });
+      this._save(signed.path, "");
+    } catch (err) {
+      this._toast(err?.message || String(err));
+    }
+  }
+
+  _save(href, name) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = name;
+    this.shadowRoot.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  _fileDialog(attachmentId) {
+    const item = this._item;
+    const a = item.attachments.find((x) => x.id === attachmentId);
+    const back = async (ok) => {
+      if (!ok) return false;
+      await this._editItem(item.id);
+      return "keep";
+    };
+    this._open(
+      "Edit file",
+      `<label>Title<input name="title" value="${esc(a.title || "File")}" required></label>
+       <label>Kind<select name="kind">${KINDS.map(([k, label]) => `<option value="${k}" ${k === a.type ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+       <label class="check"><input type="checkbox" name="primary" ${a.primary ? "checked" : ""}>Main photo</label>
+       <button type="button" class="act danger" data-action="delete-file" data-id="${esc(a.id)}">Delete file</button>`,
+      async (form) =>
+        back(await this._do("save_attachment", { item_id: item.id, attachment_id: a.id, title: form.get("title"), kind: form.get("kind"), primary: form.has("primary") }, "Saved"))
+    );
+  }
+
+  _placeDialog(id) {
+    const data = this._data;
+    const place = data.locations.find((l) => l.id === id);
+    const inside = place ? this._within(data, place.id) : new Set();
+    const parents = data.locations.filter((l) => !inside.has(l.id));
+    const types = data.location_types;
+    const type = place?.type_id || types.find((t) => t.name === "Location")?.id;
+    this._open(
+      place ? `Edit ${place.name}` : "Add room or tub",
+      `<label>Name<input name="name" value="${esc(place?.name)}" required></label>
+       <label>Type<select name="type">${this._options(types, type, null)}</select></label>
+       <label>Inside<select name="parent">${this._options(parents, place?.parent, "Nothing (top level)", "path")}</select></label>
+       ${place ? `<div class="actions"><button type="button" class="act danger" data-action="delete-place" data-id="${esc(place.id)}">Delete</button>
+         <button type="button" class="act" data-action="qr" data-id="${esc(place.id)}">QR label</button></div>` : ""}`,
+      (form) =>
+        this._do("save_location", { ...(place && { location_id: place.id }), name: form.get("name").trim(), parent_id: form.get("parent"), type_id: form.get("type") }, "Saved")
+    );
+  }
+
+  _maintenanceDialog(id) {
+    const m = this._data.maintenance.find((x) => x.id === id);
+    this._open(
+      "Edit maintenance",
+      `<label>Task<input name="name" value="${esc(m.name)}" required></label>
+       <label>Due<input name="scheduled" type="date" value="${esc(m.scheduled)}"></label>
+       <label>Done<input name="completed" type="date" value="${esc(m.completed)}"></label>
+       <label>Cost<input name="cost" type="number" step="any" min="0" value="${esc(m.cost)}"></label>
+       <label>Notes<textarea name="description" rows="2">${esc(m.description)}</textarea></label>
+       <button type="button" class="act danger" data-action="delete-maintenance" data-id="${esc(m.id)}">Delete entry</button>`,
+      (form) =>
+        this._do("save_maintenance", { maintenance_id: m.id, name: form.get("name"), description: form.get("description"), scheduled: form.get("scheduled"), completed: form.get("completed"), cost: Number(form.get("cost") || 0) }, "Saved")
+    );
+  }
+
+  _tagsDialog() {
+    const rows = this._data.tags
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((t) => `<div class="row"><span class="item"><span class="grow">${esc(t.name)}</span></span><button type="button" class="act" data-action="edit-tag" data-id="${esc(t.id)}">Edit</button></div>`);
+    this._open("Tags", `<div class="dialog-list">${rows.join("")}</div><button type="button" class="act" data-action="edit-tag">Add a tag</button>`);
+  }
+
+  _tagDialog(id) {
+    const tag = this._data.tags.find((t) => t.id === id);
+    this._open(
+      tag ? "Edit tag" : "Add a tag",
+      `<label>Name<input name="name" value="${esc(tag?.name)}" required></label>
+       <label>Colour<input name="color" type="color" value="${esc(tag?.color || "#1b8fa3")}"></label>
+       ${tag ? `<button type="button" class="act danger" data-action="delete-tag" data-id="${esc(tag.id)}">Delete tag</button>` : ""}`,
+      async (form) => {
+        const ok = await this._do("save_tag", { ...(tag && { tag_id: tag.id }), name: form.get("name").trim(), color: form.get("color") }, "Saved");
+        if (!ok) return false;
+        this._tagsDialog();
+        return "keep";
+      }
+    );
+  }
+
+  // --------------------------------------------------------------- QR labels
+
+  _labelInfo(id) {
+    const data = this._data;
+    const place = data.locations.find((l) => l.id === id);
+    if (place) return { id, name: place.name, under: place.path };
+    const item = data.items.find((i) => i.id === id) || (this._item?.id === id && this._item);
+    return { id, name: item?.name || "Item", under: item?.location_id ? this._locationName(item.location_id) : item?.location?.name || "" };
+  }
+
+  _qrUrl(id) {
+    return `/api/homebox_ha/${this._data.entry_id}/qr/${id}`;
+  }
+
+  _qrDialog(id) {
+    const info = this._labelInfo(id);
+    this._open(
+      info.name,
+      `<img class="qr" alt="QR code"><p class="sub">${esc(info.under)}</p>`,
+      async () => {
+        await this._labelSheet([info]);
+        return "keep";
+      },
+      "Download label"
+    );
+    const img = this._dialog.querySelector(".qr");
+    this._photo_url(this._qrUrl(id)).then((src) => src && (img.src = src));
+  }
+
+  _sheetDialog() {
+    this._open(
+      "QR labels",
+      `<p class="sub">Choose what to print. You get one picture with all the labels on it.</p>
+       ${this._data.locations.map((l) => `<label class="check"><input type="checkbox" name="place" value="${esc(l.id)}">${esc(l.path)}</label>`).join("")}`,
+      async (form) => {
+        const ids = form.getAll("place");
+        if (!ids.length) return this._toast("Choose at least one") && false;
+        if (ids.length > 60) return this._toast("Choose 60 or fewer at a time") && false;
+        await this._labelSheet(ids.map((i) => this._labelInfo(i)));
+        return true;
+      },
+      "Download"
+    );
+  }
+
+  async _labelSheet(labels) {
+    const [w, h] = [400, 480];
+    const canvas = document.createElement("canvas");
+    canvas.width = w * Math.min(labels.length, 3);
+    canvas.height = h * Math.ceil(labels.length / 3);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.textAlign = "center";
+    for (const [n, label] of labels.entries()) {
+      const src = await this._photo_url(this._qrUrl(label.id));
+      if (!src) return this._toast("Couldn't make a QR code");
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const x = (n % 3) * w;
+      const y = Math.floor(n / 3) * h;
+      ctx.drawImage(img, x + 40, y + 20, 320, 320);
+      ctx.fillStyle = "#000";
+      ctx.font = "bold 34px sans-serif";
+      ctx.fillText(label.name, x + w / 2, y + 392, w - 30);
+      ctx.font = "20px sans-serif";
+      if (label.under !== label.name) ctx.fillText(label.under, x + w / 2, y + 430, w - 30);
+      ctx.strokeStyle = "#bbb";
+      ctx.strokeRect(x, y, w, h);
+    }
+    this._save(canvas.toDataURL("image/png"), "homebox-labels.png");
   }
 
   async _upload(input) {
     const file = input.files[0];
     if (!file) return;
     const body = new FormData();
+    body.append("kind", this._dialog.querySelector(".kind").value);
     body.append("file", file);
     const response = await this._hass.fetchWithAuth(
       `/api/homebox_ha/${this._data.entry_id}/upload/${input.dataset.item}`,
       { method: "POST", body }
     );
-    if (response.ok) this._toast("Photo added");
-    else this._toast((await response.json().catch(() => ({}))).message || "Upload failed (10 MB limit)");
     input.value = "";
+    if (!response.ok) return this._toast((await response.json().catch(() => ({}))).message || "Upload failed (25 MB limit)");
+    this._toast("File added");
+    if (!this._dirty) this._editItem(input.dataset.item);
   }
 
   _action(action, set) {
@@ -631,6 +882,49 @@ class HomeboxPanel extends HTMLElement {
     if (action === "ignored") {
       this._showIgnored = !this._showIgnored;
       return this._render();
+    }
+    if (action === "add-field") {
+      this._dirty = true;
+      return this._dialog.querySelector(".new-fields").insertAdjacentHTML("beforeend",
+        `<div class="fields new-field"><input placeholder="Field name" aria-label="Field name"><input placeholder="Value" aria-label="Value"></div>`);
+    }
+    if (action === "download") return this._download(set.id);
+    if (["qr", "edit-file", "add-link", "delete-item", "edit-maintenance"].includes(action) && this._unsaved()) return;
+    if (action === "qr") return this._qrDialog(set.id);
+    if (action === "labels") return this._sheetDialog();
+    if (action === "add-place") return this._placeDialog();
+    if (action === "edit-place") return this._placeDialog(set.id);
+    if (action === "edit-maintenance") return this._maintenanceDialog(set.id);
+    if (action === "tags") return this._tagsDialog();
+    if (action === "edit-tag") return this._tagDialog(set.id);
+    if (action === "edit-file") return this._fileDialog(set.id);
+    if (action === "add-link") {
+      const item = this._item;
+      return this._open("Add a web link",
+        `<label>Title<input name="title" required></label><label>Address<input name="url" type="url" placeholder="https://" required></label>
+         <label>Kind<select name="kind">${KINDS.map(([k, label]) => `<option value="${k}" ${k === "manual" ? "selected" : ""}>${label}</option>`).join("")}</select></label>`,
+        async (form) => {
+          if (!(await this._do("add_link", { item_id: item.id, title: form.get("title"), url: form.get("url"), kind: form.get("kind") }, "Added"))) return false;
+          await this._editItem(item.id);
+          return "keep";
+        }, "Add");
+    }
+    if (action === "delete-item")
+      return this._confirm("Delete this item?", "Its photos, documents and maintenance history go with it. This can't be undone.",
+        () => this._do("delete_item", { item_id: set.id }, "Deleted"));
+    if (action === "delete-place")
+      return this._confirm("Delete this place?", "Only an empty room or tub can be deleted. This can't be undone.",
+        () => this._do("delete_location", { location_id: set.id }, "Deleted"));
+    if (action === "delete-maintenance")
+      return this._confirm("Delete this entry?", "This can't be undone.",
+        () => this._do("delete_maintenance", { maintenance_id: set.id }, "Deleted"));
+    if (action === "delete-tag")
+      return this._confirm("Delete this tag?", "It is removed from every item that has it. The items stay.",
+        () => this._do("delete_tag", { tag_id: set.id }, "Deleted"));
+    if (action === "delete-file") {
+      const item = this._item;
+      return this._confirm("Delete this file?", "This can't be undone.",
+        () => this._do("delete_attachment", { item_id: item.id, attachment_id: set.id }, "Deleted"));
     }
     if (action === "link") return this._linkDialog(set.id);
     if (action === "import") return this._importDialog(set.id);
@@ -669,7 +963,7 @@ class HomeboxPanel extends HTMLElement {
   }
 
   _toast(message) {
-    const toast = this.shadowRoot.querySelector(".toast");
+    const toast = this._toastEl;
     if (!toast) return true;
     // A modal dialog sits above the page, so the message has to live inside it
     (this._dialog.open ? this._dialog : this.shadowRoot).appendChild(toast);

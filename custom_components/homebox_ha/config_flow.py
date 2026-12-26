@@ -26,6 +26,7 @@ from .const import (
     DOMAIN,
     OPT_ADMIN_ONLY,
     OPT_ALLOW_EDITS,
+    OPT_LINK_URL,
     OPT_SCAN_INTERVAL,
     OPT_WARRANTY_DAYS,
 )
@@ -170,7 +171,10 @@ class HomeboxOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         options = self.config_entry.options
         if user_input is not None:
-            return self.async_create_entry(data={**options, **user_input})
+            # A cleared box is left out of the input, so default it to empty
+            return self.async_create_entry(
+                data={**options, OPT_LINK_URL: "", **user_input}
+            )
 
         def required(key: str) -> vol.Required:
             return vol.Required(key, default=options.get(key, DEFAULTS[key]))
@@ -187,6 +191,10 @@ class HomeboxOptionsFlow(OptionsFlow):
                     ),
                     required(OPT_ADMIN_ONLY): bool,
                     required(OPT_ALLOW_EDITS): bool,
+                    vol.Optional(
+                        OPT_LINK_URL,
+                        description={"suggested_value": options.get(OPT_LINK_URL)},
+                    ): str,
                 }
             ),
         )

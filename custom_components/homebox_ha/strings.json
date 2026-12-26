@@ -52,7 +52,8 @@
           "scan_interval": "Minutes between refreshes",
           "warranty_days": "Warn this many days before a warranty ends",
           "admin_only": "Only admins can open the panel",
-          "allow_edits": "Allow changes to Homebox"
+          "allow_edits": "Allow changes to Homebox",
+          "link_url": "Address QR labels open (blank uses the server address)"
         }
       }
     }

@@ -123,9 +123,22 @@ class HomeboxCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # Archived items stay out of lists and totals but keep their links
                 "items": [i for i in self._cache.values() if not i["archived"]],
                 "archived": [i for i in self._cache.values() if i["archived"]],
-                "locations": flatten_tree(await client.tree()),
+                "locations": await self._locations(),
+                "location_types": [
+                    {"id": t["id"], "name": t["name"]}
+                    for t in await client.entity_types()
+                    if t["isLocation"]
+                ],
                 "tags": [
-                    {"id": t["id"], "name": t["name"]} for t in await client.tags()
+                    {
+                        "id": t["id"],
+                        "name": t["name"],
+                        "color": t.get("color") or "",
+                        "description": t.get("description") or "",
+                        "icon": t.get("icon") or "",
+                        "parentId": t.get("parentId"),
+                    }
+                    for t in await client.tags()
                 ],
                 "types": [
                     {"id": t["id"], "name": t["name"]}
@@ -154,10 +167,20 @@ class HomeboxCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed(str(err)) from err
         return data
 
-    async def async_change(self, method: str, *args: Any) -> Any:
+    async def _locations(self) -> list[dict[str, Any]]:
+        types = {
+            loc["id"]: (loc.get("entityType") or {}).get("id")
+            for loc in await self.client.locations()
+        }
+        return [
+            {**loc, "type_id": types.get(loc["id"])}
+            for loc in flatten_tree(await self.client.tree())
+        ]
+
+    async def async_change(self, method: str, *args: Any, **kwargs: Any) -> Any:
         """Run a client call that changes Homebox, then read it back."""
         try:
-            result = await getattr(self.client, method)(*args)
+            result = await getattr(self.client, method)(*args, **kwargs)
         except InvalidAuth as err:
             self.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(str(err)) from err

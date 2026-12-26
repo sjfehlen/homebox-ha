@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 from functools import wraps
 from typing import Any
 
@@ -18,10 +19,17 @@ from homeassistant.util import dt as dt_util
 
 from . import sync
 from .api import HomeboxError
-from .const import DOMAIN, OPT_ALLOW_EDITS, SIGNAL_UPDATED
+from .const import (
+    DOMAIN,
+    LINK_FIELD,
+    OPT_ALLOW_EDITS,
+    OPT_LINK_URL,
+    SIGNAL_UPDATED,
+)
 from .coordinator import HomeboxCoordinator, linked_device
 
-MAX_PHOTO = 10 * 1024 * 1024
+MAX_UPLOAD = 25 * 1024 * 1024
+DOCUMENT_KINDS = ["photo", "manual", "warranty", "receipt", "attachment"]
 # What Homebox may send that is safe to show from our own origin
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
@@ -47,6 +55,16 @@ ITEM_CHANGES = vol.Schema(
         vol.Optional("locationId"): cv.string,
         vol.Optional("tagIds"): [UUID],
         vol.Optional("entityTypeId"): UUID,
+        vol.Optional("fields"): [
+            {
+                vol.Optional("id"): UUID,
+                vol.Required("type"): vol.In(["text", "number", "boolean", "time"]),
+                vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=255)),
+                vol.Optional("textValue", default=""): cv.string,
+                vol.Optional("numberValue", default=0): vol.Coerce(int),
+                vol.Optional("booleanValue", default=False): bool,
+            }
+        ],
     }
 )
 
@@ -159,7 +177,7 @@ async def ws_item(hass, coordinator, msg):
         "photos": [
             a["id"]
             for a in detail.get("attachments") or []
-            if a.get("type") == "photo"
+            if a.get("type") == "photo" and a.get("mimeType") in IMAGE_TYPES
         ],
     }
 
@@ -169,7 +187,14 @@ async def ws_item(hass, coordinator, msg):
     {vol.Required("item_id"): UUID, vol.Required("changes"): ITEM_CHANGES},
 )
 async def ws_save_item(hass, coordinator, msg):
-    await coordinator.async_change("update_item", msg["item_id"], msg["changes"])
+    changes = dict(msg["changes"])
+    if "fields" in changes:
+        # The device link is ours to manage, so an edit can't drop or forge it
+        current = await coordinator.async_change("item", msg["item_id"])
+        changes["fields"] = [
+            f for f in changes["fields"] if f["name"] != LINK_FIELD
+        ] + [f for f in current.get("fields") or [] if f["name"] == LINK_FIELD]
+    await coordinator.async_change("update_item", msg["item_id"], changes)
 
 
 @_command("create_item", {vol.Required("changes"): ITEM_CHANGES})
@@ -270,11 +295,186 @@ async def ws_ignore(hass, coordinator, msg):
     sync.async_set_ignored(hass, coordinator, [msg["device_id"]], msg["ignored"])
 
 
-class PhotoView(HomeAssistantView):
-    """Hand photos through, so the browser never needs the Homebox key."""
+def _location(coordinator: HomeboxCoordinator, location_id: str) -> dict[str, Any]:
+    for location in coordinator.data["locations"]:
+        if location["id"] == location_id:
+            return location
+    raise HomeAssistantError("That location no longer exists")
 
-    url = f"/api/{DOMAIN}/{{entry_id}}/photo/{{item_id}}/{{attachment_id}}"
-    name = f"api:{DOMAIN}:photo"
+
+@_command(
+    "save_location",
+    {
+        vol.Optional("location_id"): UUID,
+        vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=255)),
+        vol.Required("parent_id"): vol.Any("", UUID),
+        vol.Optional("type_id"): UUID,
+    },
+)
+async def ws_save_location(hass, coordinator, msg):
+    location_id, parent = msg.get("location_id"), msg["parent_id"]
+    if not location_id:
+        made = await coordinator.async_change(
+            "create_location", msg["name"], parent or None, msg.get("type_id")
+        )
+        return made["id"]
+    # Never move a place inside itself
+    step = parent
+    while step:
+        if step == location_id:
+            raise HomeAssistantError("A place can't go inside itself")
+        step = _location(coordinator, step)["parent"]
+    changes = {"name": msg["name"], "parentId": parent}
+    if "type_id" in msg:
+        changes["entityTypeId"] = msg["type_id"]
+    await coordinator.async_change("update_item", location_id, changes)
+    return location_id
+
+
+@_command("delete_location", {vol.Required("location_id"): UUID})
+async def ws_delete_location(hass, coordinator, msg):
+    location_id = msg["location_id"]
+    await coordinator.async_refresh()
+    if not coordinator.last_update_success:
+        raise HomeAssistantError("Couldn't check what is in it, so nothing was deleted")
+    _location(coordinator, location_id)
+    data = coordinator.data
+    if any(
+        i["location_id"] == location_id for i in data["items"] + data["archived"]
+    ) or any(loc["parent"] == location_id for loc in data["locations"]):
+        raise HomeAssistantError("Move or delete what is inside it first")
+    await coordinator.async_change("delete_entity", location_id)
+
+
+@_command("delete_item", {vol.Required("item_id"): UUID})
+async def ws_delete_item(hass, coordinator, msg):
+    data = coordinator.data
+    # Only items: a location id here would skip the emptiness check
+    if not any(i["id"] == msg["item_id"] for i in data["items"] + data["archived"]):
+        raise HomeAssistantError("That item no longer exists")
+    await coordinator.async_change("delete_entity", msg["item_id"])
+
+
+def _maintenance(coordinator: HomeboxCoordinator, entry_id: str) -> dict[str, Any]:
+    for entry in coordinator.data["maintenance"]:
+        if entry["id"] == entry_id:
+            return entry
+    raise HomeAssistantError("That entry no longer exists")
+
+
+@_command(
+    "save_maintenance",
+    {
+        vol.Required("maintenance_id"): UUID,
+        vol.Required("name"): vol.All(cv.string, vol.Length(min=1)),
+        vol.Required("description"): cv.string,
+        vol.Required("scheduled"): DATE,
+        vol.Required("completed"): DATE,
+        vol.Required("cost"): MONEY,
+    },
+)
+async def ws_save_maintenance(hass, coordinator, msg):
+    _maintenance(coordinator, msg["maintenance_id"])
+    if not msg["scheduled"] and not msg["completed"]:
+        raise HomeAssistantError("Give it a due date or a done date")
+    await coordinator.async_change(
+        "update_maintenance",
+        msg["maintenance_id"],
+        {
+            "name": msg["name"],
+            "description": msg["description"],
+            "scheduledDate": msg["scheduled"],
+            "completedDate": msg["completed"],
+            "cost": str(msg["cost"]),
+        },
+    )
+
+
+@_command("delete_maintenance", {vol.Required("maintenance_id"): UUID})
+async def ws_delete_maintenance(hass, coordinator, msg):
+    await coordinator.async_change("delete_maintenance", msg["maintenance_id"])
+
+
+@_command(
+    "save_tag",
+    {
+        vol.Optional("tag_id"): UUID,
+        vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=255)),
+        vol.Required("color"): vol.Any("", vol.Match(r"^#[0-9a-fA-F]{6}$")),
+    },
+)
+async def ws_save_tag(hass, coordinator, msg):
+    if "tag_id" not in msg:
+        await coordinator.async_change(
+            "create_tag", msg["name"], color=msg["color"]
+        )
+        return
+    tag = next((t for t in coordinator.data["tags"] if t["id"] == msg["tag_id"]), None)
+    if tag is None:
+        raise HomeAssistantError("That tag no longer exists")
+    await coordinator.async_change(
+        "update_tag", tag["id"], {**tag, "name": msg["name"], "color": msg["color"]}
+    )
+
+
+@_command("delete_tag", {vol.Required("tag_id"): UUID})
+async def ws_delete_tag(hass, coordinator, msg):
+    await coordinator.async_change("delete_tag", msg["tag_id"])
+
+
+@_command(
+    "save_attachment",
+    {
+        vol.Required("item_id"): UUID,
+        vol.Required("attachment_id"): UUID,
+        vol.Required("title"): vol.All(cv.string, vol.Length(min=1, max=255)),
+        vol.Required("kind"): vol.In(DOCUMENT_KINDS),
+        vol.Required("primary"): bool,
+    },
+)
+async def ws_save_attachment(hass, coordinator, msg):
+    await coordinator.async_change(
+        "update_attachment",
+        msg["item_id"],
+        msg["attachment_id"],
+        {"title": msg["title"], "type": msg["kind"], "primary": msg["primary"]},
+    )
+
+
+@_command(
+    "delete_attachment",
+    {vol.Required("item_id"): UUID, vol.Required("attachment_id"): UUID},
+)
+async def ws_delete_attachment(hass, coordinator, msg):
+    await coordinator.async_change(
+        "delete_attachment", msg["item_id"], msg["attachment_id"]
+    )
+
+
+@_command(
+    "add_link",
+    {
+        vol.Required("item_id"): UUID,
+        vol.Required("url"): vol.Match(r"^https?://\S+$"),
+        vol.Required("title"): vol.All(cv.string, vol.Length(min=1, max=255)),
+        vol.Required("kind"): vol.In(DOCUMENT_KINDS),
+    },
+)
+async def ws_add_link(hass, coordinator, msg):
+    await coordinator.async_change(
+        "add_link", msg["item_id"], msg["url"], msg["title"], msg["kind"]
+    )
+
+
+class FileView(HomeAssistantView):
+    """Hand files through, so the browser never needs the Homebox key.
+
+    Only raster images are shown in place. Everything else downloads, so a
+    stored file can never run as a page on Home Assistant's own origin.
+    """
+
+    url = f"/api/{DOMAIN}/{{entry_id}}/file/{{item_id}}/{{attachment_id}}"
+    name = f"api:{DOMAIN}:file"
 
     async def get(self, request, entry_id, item_id, attachment_id):
         hass = request.app[KEY_HASS]
@@ -285,8 +485,42 @@ class PhotoView(HomeAssistantView):
             ).client.attachment(UUID(item_id), UUID(attachment_id))
         except (HomeboxError, HomeAssistantError, vol.Invalid):
             return web.Response(status=404)
+        headers = {"X-Content-Type-Options": "nosniff"}
         if content_type not in IMAGE_TYPES:
-            return web.Response(status=415)
+            extension = mimetypes.guess_extension(content_type) or ""
+            headers["Content-Disposition"] = (
+                f'attachment; filename="homebox-file{extension}"'
+            )
+            content_type = "application/octet-stream"
+        return web.Response(body=body, content_type=content_type, headers=headers)
+
+
+class QrView(HomeAssistantView):
+    """A QR code that opens an item or a place in Homebox."""
+
+    url = f"/api/{DOMAIN}/{{entry_id}}/qr/{{entity_id}}"
+    name = f"api:{DOMAIN}:qr"
+
+    async def get(self, request, entry_id, entity_id):
+        hass = request.app[KEY_HASS]
+        _check_access(hass, request[KEY_HASS_USER])
+        try:
+            coordinator = _coordinator(hass, entry_id)
+            data = coordinator.data
+            if any(loc["id"] == entity_id for loc in data["locations"]):
+                page = "location"
+            elif any(i["id"] == entity_id for i in data["items"] + data["archived"]):
+                page = "item"
+            else:
+                return web.Response(status=404)
+            base = (
+                coordinator.option(OPT_LINK_URL) or coordinator.config_entry.data["url"]
+            ).rstrip("/")
+            body, content_type = await coordinator.client.qrcode(
+                f"{base}/{page}/{entity_id}"
+            )
+        except (HomeboxError, HomeAssistantError):
+            return web.Response(status=404)
         return web.Response(body=body, content_type=content_type)
 
 
@@ -297,26 +531,28 @@ class UploadView(HomeAssistantView):
     async def post(self, request, entry_id, item_id):
         hass = request.app[KEY_HASS]
         _check_access(hass, request[KEY_HASS_USER])
-        request._client_max_size = MAX_PHOTO
+        request._client_max_size = MAX_UPLOAD
         try:
             coordinator = _coordinator(hass, entry_id)
             _require_edits(coordinator)
-            field = (await request.post()).get("file")
-            if field is None or field.content_type not in IMAGE_TYPES:
-                return self.json_message("Send a JPEG, PNG, WebP or GIF", 400)
+            form = await request.post()
+            field, kind = form.get("file"), form.get("kind", "photo")
+            if field is None or kind not in DOCUMENT_KINDS:
+                return self.json_message("Choose a file and what it is", 400)
+            if kind == "photo" and field.content_type not in IMAGE_TYPES:
+                return self.json_message("A photo must be JPEG, PNG, WebP or GIF", 400)
             data = await hass.async_add_executor_job(field.file.read)
             await coordinator.async_change(
-                "upload_photo",
+                "upload",
                 UUID(item_id),
                 field.filename,
                 data,
                 field.content_type,
+                kind,
             )
         except (HomeAssistantError, vol.Invalid) as err:
             return self.json_message(str(err), 400)
         return self.json_message("ok")
-
-
 
 
 @callback
@@ -334,7 +570,17 @@ def async_register(hass: HomeAssistant) -> None:
         ws_import,
         ws_create_locations,
         ws_ignore,
+        ws_save_location,
+        ws_delete_location,
+        ws_delete_item,
+        ws_save_maintenance,
+        ws_delete_maintenance,
+        ws_save_tag,
+        ws_delete_tag,
+        ws_save_attachment,
+        ws_delete_attachment,
+        ws_add_link,
     ):
         websocket_api.async_register_command(hass, command)
-    hass.http.register_view(PhotoView)
-    hass.http.register_view(UploadView)
+    for view in (FileView, QrView, UploadView):
+        hass.http.register_view(view)
