@@ -9,6 +9,8 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 - **Panel:** overview, searchable items, places, upkeep and devices.
   - **Find** view for looking things up and ticking off maintenance; **Manage** view for changes.
   - A settings page for how each screen behaves and, for admins, the integration's options.
+  - Choose what the overview shows and where prices appear; by default only in Manage. Cards with
+    nothing to count are hidden.
   - Add, edit and delete items, including their custom fields.
   - Items open read-only; **Edit** changes them.
   - Add, rename, move and delete rooms and containers such as storage tubs.

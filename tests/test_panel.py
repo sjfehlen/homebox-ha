@@ -539,3 +539,37 @@ def test_settings_for_others_are_screen_only(open_panel):
     page.get_by_role("button", name="Settings").click()
     sync_api.expect(page.locator('select[data-pref="idle"]')).to_be_visible()
     assert page.locator("form.settings").count() == 0
+
+
+def priced(page):
+    page.evaluate(
+        "() => { panel._instances[0].items[0].price = 25; panel._render(); }"
+    )
+
+
+def test_prices_only_when_managing(open_panel):
+    page = open_panel(mode="find")
+    priced(page)
+    assert "$25" not in page.locator("main").inner_text()
+    page.get_by_role("button", name="Manage").click()
+    sync_api.expect(page.locator(".tiles")).to_contain_text("Total value")
+    sync_api.expect(page.locator(".results ~ .rest .amount").first).to_be_attached()
+    assert "$25" in page.locator("main").inner_text()
+
+
+def test_empty_cards_are_left_out(open_panel):
+    page = open_panel()
+    tiles = page.locator(".tiles .label")
+    assert tiles.all_inner_texts() == ["Items", "Locations"]
+
+
+def test_choosing_the_overview(open_panel):
+    page = open_panel()
+    page.get_by_role("button", name="Settings").click()
+    for key in ("search", "items", "recent"):
+        page.locator(f'input[data-pref="overview"][value="{key}"]').uncheck()
+    page.locator('nav button[data-tab="overview"]').click()
+    assert page.locator(".tiles .label").all_inner_texts() == ["Locations"]
+    assert page.locator('input[data-filter="search"]').count() == 0
+    assert page.locator("main h2").count() == 0
+    assert not page.errors

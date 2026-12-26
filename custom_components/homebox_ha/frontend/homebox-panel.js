@@ -12,7 +12,17 @@ const TABS = [
 const PAGE = 60;
 // How this screen behaves; kept in the browser, so a wall tablet can differ
 const PREFS_KEY = "homebox.prefs";
-const PREFS = { mode: "find", start: "overview", idle: 5 };
+// What the overview can show, top to bottom
+const OVERVIEW = [
+  ["search", "Search box"], ["items", "Items"], ["value", "Total value"], ["insured", "Insured value"],
+  ["locations", "Locations"], ["maintenance", "Maintenance due"], ["warranties", "Warranties ending"],
+  ["due", "List of maintenance due now"], ["expiring", "List of warranties ending soon"], ["recent", "Recently changed"],
+];
+const PRICE_PLACES = [["lists", "Item lists"], ["places", "Room and tub totals"], ["details", "Item details"]];
+const PREFS = {
+  mode: "find", start: "overview", idle: 5, prices: "manage",
+  priceIn: PRICE_PLACES.map(([key]) => key), overview: OVERVIEW.map(([key]) => key),
+};
 const IDLE_CHOICES = [[1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [0, "Never"]];
 const PICKS = 30; // most results shown when choosing an item to link
 const STATE_KEY = "homeboxPanel"; // our part of history.state
@@ -279,6 +289,13 @@ class HomeboxPanel extends HTMLElement {
     }
   }
 
+  // Whether prices show in this view, and in this part of it
+  _priced(where) {
+    const { prices, priceIn } = this._prefs;
+    if (prices === "never" || (prices === "manage" && this._mode !== "manage")) return false;
+    return !where || priceIn.includes(where);
+  }
+
   _locationName(id) {
     return this._data.locations.find((l) => l.id === id)?.path || "No location";
   }
@@ -407,7 +424,9 @@ class HomeboxPanel extends HTMLElement {
     this._main.addEventListener("change", (e) => {
       const key = e.target.dataset.pref;
       if (key) {
-        this._prefs[key] = key === "idle" ? Number(e.target.value) : e.target.value;
+        this._prefs[key] =
+          e.target.type === "checkbox" ? [...this._main.querySelectorAll(`[data-pref="${key}"]:checked`)].map((el) => el.value)
+          : key === "idle" ? Number(e.target.value) : e.target.value;
         localStorage.setItem(PREFS_KEY, JSON.stringify(this._prefs));
         this._toast("Saved for this screen");
       }
@@ -465,7 +484,7 @@ class HomeboxPanel extends HTMLElement {
       : `<span class="thumb"></span>`;
     return `<div class="row"><button class="item" data-action="item" data-id="${esc(item.id)}">${thumb}
       <span class="grow">${esc(item.name)}<div class="sub">${esc(extra || this._locationName(item.location_id))}</div></span>
-      <span class="amount">${item.price ? this._money(item.price * item.quantity) : ""}</span></button></div>`;
+      <span class="amount">${item.price && this._priced("lists") ? this._money(item.price * item.quantity) : ""}</span></button></div>`;
   }
 
   _list(rows, empty) {
@@ -473,24 +492,36 @@ class HomeboxPanel extends HTMLElement {
   }
 
   _tab_overview(data) {
+    const shown = new Set(this._prefs.overview);
     const value = (items) => items.reduce((sum, i) => sum + i.price * i.quantity, 0);
-    const tile = (label, big, tab) =>
-      `<button class="card" data-action="tab" data-tab="${tab}"><div class="label">${label}</div><div class="big">${big}</div></button>`;
+    // A card with nothing to count is left out
+    const tile = (key, label, count, tab, big = count) =>
+      shown.has(key) && count
+        ? `<button class="card" data-action="tab" data-tab="${tab}"><div class="label">${label}</div><div class="big">${big}</div></button>`
+        : "";
+    const money = (key, label, total) => (this._priced() ? tile(key, label, total, "items", this._money(total)) : "");
+    const section = (key, title, rows) => (shown.has(key) && rows.length ? `<h2>${title}</h2>${this._list(rows, "")}` : "");
     const byId = new Map(data.items.map((i) => [i.id, i]));
     const recent = [...data.items].sort((a, b) => String(b.updated).localeCompare(a.updated)).slice(0, 8);
     const due = data.maintenance.filter((m) => data.due.includes(m.id));
-    return `<div class="toolbar"><input type="search" data-filter="search" aria-label="Find an item" placeholder="Find an item: name, room, model, IP…" value="${esc(this._filter.search)}"></div>
-    <div class="results"></div><div class="rest"><div class="tiles">
-      ${tile("Items", data.items.length, "items")}
-      ${tile("Total value", this._money(value(data.items)), "items")}
-      ${tile("Insured value", this._money(value(data.items.filter((i) => i.insured))), "items")}
-      ${tile("Locations", data.locations.length, "places")}
-      ${tile("Maintenance due", due.length, "upkeep")}
-      ${tile("Warranties ending", data.expiring.length, "upkeep")}
-    </div>
-    ${due.length ? `<h2>Due now</h2>${this._list(due.map((m) => this._maintenanceRow(data, m)), "")}` : ""}
-    ${data.expiring.length ? `<h2>Warranties ending soon</h2>${this._list(data.expiring.map((id) => byId.get(id)).map((i) => this._itemRow(i, `Ends ${day(i.warranty)}`)), "")}` : ""}
-    <h2>Recently changed</h2>${this._list(recent.map((i) => this._itemRow(i)), "Nothing here yet.")}</div>`;
+    const tiles = [
+      tile("items", "Items", data.items.length, "items"),
+      money("value", "Total value", value(data.items)),
+      money("insured", "Insured value", value(data.items.filter((i) => i.insured))),
+      tile("locations", "Locations", data.locations.length, "places"),
+      tile("maintenance", "Maintenance due", due.length, "upkeep"),
+      tile("warranties", "Warranties ending", data.expiring.length, "upkeep"),
+    ].join("");
+    const search = shown.has("search")
+      ? `<div class="toolbar"><input type="search" data-filter="search" aria-label="Find an item" placeholder="Find an item: name, room, model, IP…" value="${esc(this._filter.search)}"></div><div class="results"></div>`
+      : "";
+    const rest = [
+      tiles && `<div class="tiles">${tiles}</div>`,
+      section("due", "Due now", due.map((m) => this._maintenanceRow(data, m))),
+      section("expiring", "Warranties ending soon", data.expiring.map((id) => byId.get(id)).map((i) => this._itemRow(i, `Ends ${day(i.warranty)}`))),
+      section("recent", "Recently changed", recent.map((i) => this._itemRow(i))),
+    ].join("");
+    return `${search}<div class="rest">${rest || (search ? "" : `<div class="empty">Nothing to show. Choose what goes here in Settings.</div>`)}</div>`;
   }
 
   _options(list, selected, any, label = "name") {
@@ -553,7 +584,7 @@ class HomeboxPanel extends HTMLElement {
       const indent = l.path.split(" / ").length - 1;
       return `<div class="row"><button class="item" data-action="place" data-id="${esc(l.id)}">
         <span class="grow" style="padding-left:${indent * 18}px">${esc(l.name)}<div class="sub">${items.length} item${items.length === 1 ? "" : "s"}</div></span>
-        <span class="amount">${total ? this._money(total) : ""}</span></button>
+        <span class="amount">${total && this._priced("places") ? this._money(total) : ""}</span></button>
         ${data.allow_edits ? `<button class="act" data-action="edit-place" data-id="${esc(l.id)}">Edit</button>` : ""}</div>`;
     });
     const bar = `<div class="toolbar">${data.allow_edits ? `<button class="act solid" data-action="add-place">Add room or tub</button>` : ""}
@@ -575,9 +606,13 @@ class HomeboxPanel extends HTMLElement {
     const warranties = data.items
       .filter((i) => i.warranty && !i.lifetime && i.warranty >= today())
       .sort((a, b) => a.warranty.localeCompare(b.warranty));
-    return `<h2>Scheduled</h2>${this._list(open.map((m) => this._maintenanceRow(data, m)), "Nothing scheduled. Open an item to schedule maintenance.")}
-      <h2>Warranties</h2>${this._list(warranties.map((i) => this._itemRow(i, `Ends ${day(i.warranty)}`)), "No warranty dates recorded.")}
-      <h2>Done</h2>${this._list(done.slice(0, 20).map((m) => this._maintenanceRow(data, m)), "Nothing yet.")}`;
+    const section = (title, rows) => (rows.length ? `<h2>${title}</h2>${this._list(rows, "")}` : "");
+    return (
+      section("Scheduled", open.map((m) => this._maintenanceRow(data, m))) +
+        section("Warranties", warranties.map((i) => this._itemRow(i, `Ends ${day(i.warranty)}`))) +
+        section("Done", done.slice(0, 20).map((m) => this._maintenanceRow(data, m))) ||
+      `<div class="empty">Nothing scheduled. Open an item in Manage to schedule maintenance.</div>`
+    );
   }
 
   _tab_devices(data) {
@@ -609,8 +644,8 @@ class HomeboxPanel extends HTMLElement {
     const areas = devices.missing_areas;
     return `${areas.length && data.allow_edits ? `<div class="card">Home Assistant areas with no Homebox location: ${esc(areas.join(", "))}
         <div class="actions"><button class="act" data-action="areas">Choose areas to create</button></div></div>` : ""}
-      <h2>Not in Homebox (${unlinked.length})</h2>${this._list(unlinked.map(row), "Every device is linked or ignored.")}
-      <h2>Linked (${linked.length})</h2>${this._list(linked.map(row), "No devices linked yet.")}
+      ${unlinked.length ? `<h2>Not in Homebox (${unlinked.length})</h2>${this._list(unlinked.map(row), "")}` : ""}
+      ${linked.length ? `<h2>Linked (${linked.length})</h2>${this._list(linked.map(row), "")}` : ""}
       ${ignored.length ? `<p class="empty"><button class="act" data-action="ignored">${this._showIgnored ? "Hide" : "Show"} ${ignored.length} ignored</button></p>` : ""}
       ${this._showIgnored && ignored.length ? this._list(ignored.map(row), "") : ""}`;
   }
@@ -621,12 +656,20 @@ class HomeboxPanel extends HTMLElement {
     const p = this._prefs;
     const select = (name, label, choices) =>
       `<label>${label}<select data-pref="${name}">${choices.map(([v, text]) => `<option value="${v}" ${String(p[name]) === String(v) ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
+    const boxes = (name, choices) =>
+      choices.map(([key, text]) => `<label class="check"><input type="checkbox" data-pref="${name}" value="${key}" ${p[name].includes(key) ? "checked" : ""}>${text}</label>`).join("");
     const screen = `<h2>This screen</h2><div class="card settings">
       ${select("mode", "Opens in", [["find", "Find"], ["manage", "Manage"]])}
       ${select("start", "Start page", [["overview", "Overview"], ["items", "Items"]])}
       ${select("idle", "Go back to the start after", IDLE_CHOICES)}
       <p class="buttons"><button type="button" class="act" data-action="refresh">Refresh now</button>
-      <a class="act" href="${esc(this.shadowRoot.querySelector("a.open").href)}" target="_blank" rel="noreferrer">Open Homebox</a></p></div>`;
+      <a class="act" href="${esc(this.shadowRoot.querySelector("a.open").href)}" target="_blank" rel="noreferrer">Open Homebox</a></p></div>
+      <h2>Prices</h2><div class="card settings">
+        ${select("prices", "Show prices in", [["manage", "Manage only"], ["always", "Find and Manage"], ["never", "Neither"]])}
+        <div class="sub">Where they appear</div>${boxes("priceIn", PRICE_PLACES)}</div>
+      <h2>Overview page</h2><div class="card settings">
+        <p class="sub">Cards with nothing to count stay hidden. The value cards follow the price setting above.</p>
+        ${boxes("overview", OVERVIEW)}</div>`;
     if (!this._hass.user?.is_admin) return screen;
     const s = this._settings;
     if (!s) return `${screen}<div class="empty">Loading…</div>`;
@@ -701,7 +744,7 @@ class HomeboxPanel extends HTMLElement {
       ["Location", item.location && this._locationName(item.location.id)],
       ["Type", item.entityType?.name],
       ["Quantity", item.quantity],
-      ["Price each", item.purchasePrice ? this._money(item.purchasePrice) : ""],
+      ["Price each", item.purchasePrice && this._priced("details") ? this._money(item.purchasePrice) : ""],
       ["Bought on", realDate(item.purchaseDate) && day(realDate(item.purchaseDate))],
       ["Bought from", item.purchaseFrom],
       ["Manufacturer", item.manufacturer],
