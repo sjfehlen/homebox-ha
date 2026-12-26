@@ -91,6 +91,22 @@ def _codes(detail: dict[str, Any]) -> list[str]:
     return codes
 
 
+def _attributes(detail: dict[str, Any]) -> dict[str, str | float]:
+    """The item's own custom fields that have a value."""
+    values: dict[str, str | float] = {}
+    for field in detail.get("fields") or []:
+        kind = field.get("type")
+        if field["name"] == LINK_FIELD:
+            continue
+        if kind == "boolean":
+            values[field["name"]] = "Yes" if field.get("booleanValue") else "No"
+        elif kind == "number":
+            values[field["name"]] = field.get("numberValue") or 0
+        elif kind == "text" and field.get("textValue"):
+            values[field["name"]] = field["textValue"]
+    return values
+
+
 def _entry(m: dict[str, Any]) -> dict[str, Any]:
     scheduled = parse_date(m.get("scheduledDate"))
     completed = parse_date(m.get("completedDate"))
@@ -110,6 +126,7 @@ def _item(detail: dict[str, Any]) -> dict[str, Any]:
     """The part of an item that lists and sensors need."""
     location = detail.get("location") or {}
     expires = parse_date(detail.get("warrantyExpires"))
+    purchased = parse_date(detail.get("purchaseDate"))
     return {
         "id": detail["id"],
         "name": detail["name"],
@@ -124,6 +141,9 @@ def _item(detail: dict[str, Any]) -> dict[str, Any]:
         "serial": detail.get("serialNumber") or "",
         "asset_id": detail.get("assetId") or "",
         "codes": _codes(detail),
+        "attributes": _attributes(detail),
+        "purchased": purchased.isoformat() if purchased else None,
+        "purchased_from": detail.get("purchaseFrom") or "",
         "warranty": expires.isoformat() if expires else None,
         "lifetime": detail.get("lifetimeWarranty", False),
         "thumbnail": detail.get("thumbnailId") or detail.get("imageId"),

@@ -9,8 +9,12 @@ const TABS = [
   ["upkeep", "Upkeep", "mdi:wrench-clock"],
   ["devices", "Devices", "mdi:devices"],
 ];
-const IDLE = 5 * 60 * 1000; // after this long untouched the panel goes home
 const PAGE = 60;
+// How this screen behaves; kept in the browser, so a wall tablet can differ
+const PREFS_KEY = "homebox.prefs";
+const PREFS = { mode: "find", start: "overview", idle: 5 };
+const IDLE_CHOICES = [[1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [0, "Never"]];
+const PICKS = 30; // most results shown when choosing an item to link
 const STATE_KEY = "homeboxPanel"; // our part of history.state
 
 const KINDS = [["receipt", "Receipt"], ["manual", "Manual"], ["warranty", "Warranty"], ["photo", "Photo"], ["attachment", "Other"]];
@@ -96,6 +100,18 @@ video.camera { display:block; width:100%; max-height:45vh; background:#000; bord
 .qr { display:block; width:220px; max-width:100%; margin:0 auto; background:#fff; }
 .dialog-list { border:1px solid var(--divider-color); border-radius:8px; margin:6px 0; }
 .dialog-list .item { min-height:44px; padding:6px 10px; }
+.modes { display:inline-flex; border:1px solid currentColor; border-radius:20px; overflow:hidden; flex:none; }
+.modes button { background:none; border:0; color:inherit; font:inherit; cursor:pointer; min-height:36px; padding:4px 12px; }
+.modes button[aria-pressed="true"] { background:var(--card-background-color); color:var(--primary-text-color); }
+.pick { border-left:4px solid transparent; width:100%; }
+.pick[aria-pressed="true"] { border-left-color:var(--primary-color); background:var(--secondary-background-color); }
+.pick:disabled { opacity:.55; cursor:default; }
+.picks { max-height:40vh; overflow-y:auto; }
+.link-search { width:100%; }
+.settings label { display:block; margin:10px 0; font-size:13px; color:var(--secondary-text-color); }
+.settings label > input:not([type=checkbox]), .settings label > select { display:block; width:100%; margin-top:4px; font-size:15px; }
+.settings label.check { display:flex; gap:10px; align-items:center; min-height:40px; font-size:15px; color:var(--primary-text-color); }
+.settings label.check input { width:20px; min-height:20px; }
 .details { display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:12px 0; }
 .details dt { color:var(--secondary-text-color); }
 .details dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -108,6 +124,9 @@ video.camera { display:block; width:100%; max-height:45vh; background:#000; bord
 @media (max-width: 700px) {
   nav { position:fixed; left:0; right:0; bottom:0; z-index:2; padding-bottom:env(safe-area-inset-bottom);
     background:var(--app-header-background-color, var(--primary-color)); }
+  .bar { gap:4px; padding:0 6px; }
+  .modes button { padding:4px 9px; }
+  .bar .extra { display:none; } /* also on the settings page */
   nav button { flex:1 1 0; flex-direction:column; gap:2px; padding:6px 2px; font-size:12px; min-height:56px;
     border-bottom:0; border-top:3px solid transparent; }
   nav button[aria-selected="true"] { border-top-color:currentColor; }
@@ -126,7 +145,14 @@ class HomeboxPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._instances = null;
     this._selected = localStorage.getItem("homebox.entry");
-    this._view = { tab: "overview" };
+    try {
+      this._prefs = { ...PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY)) };
+    } catch {
+      this._prefs = { ...PREFS };
+    }
+    this._mode = this._prefs.mode;
+    this._view = { tab: this._prefs.start };
+    this._settings = null;
     this._depth = 0;
     this._filter = { search: "", location: "", tag: "" };
     this._limit = PAGE;
@@ -194,9 +220,28 @@ class HomeboxPanel extends HTMLElement {
     }
   }
 
+  // Find mode is read-only apart from ticking off maintenance (can_edit)
   get _data() {
     const all = this._instances || [];
-    return all.find((i) => i.entry_id === this._selected) || all[0];
+    const found = all.find((i) => i.entry_id === this._selected) || all[0];
+    return found && { ...found, can_edit: found.allow_edits, allow_edits: found.allow_edits && this._mode === "manage" };
+  }
+
+  _setMode(mode) {
+    if (mode === this._mode || this._unsaved()) return;
+    this._mode = mode;
+    if (this._dialog.open) this._dialog.close();
+    if (mode === "find" && this._view.tab === "devices") return this._go({ tab: "overview" });
+    this._render();
+  }
+
+  async _loadSettings() {
+    try {
+      this._settings = await this._call("settings");
+    } catch (err) {
+      this._toast(err?.message || String(err));
+    }
+    this._render();
   }
 
   _call(type, extra = {}) {
@@ -270,13 +315,20 @@ class HomeboxPanel extends HTMLElement {
     this._view = view;
     this._limit = PAGE;
     this.scrollTop = 0;
+    this._settingsDirty = false;
+    if (view.tab === "overview") this._filter = { search: "", location: "", tag: "" };
+    this._main?.replaceChildren(); // never reuse the last page's form or search box
     if (view.tab === "devices") this._loadDevices();
+    if (view.tab === "settings") {
+      this._settings = null;
+      if (this._hass?.user?.is_admin && this._data) this._loadSettings();
+    }
     this._render();
   }
 
   _back() {
     if (this._depth > 0) history.back();
-    else this._go({ tab: "overview" }, false);
+    else this._go({ tab: this._prefs.start }, false);
   }
 
   _popped() {
@@ -284,20 +336,23 @@ class HomeboxPanel extends HTMLElement {
     if (this._dialog.open) this._dialog.close();
     const state = history.state?.[STATE_KEY];
     this._depth = state?.depth || 0;
-    this._go(state?.view || { tab: "overview" }, false);
+    this._go(state?.view || { tab: this._prefs.start }, false);
   }
 
   _touch() {
     this._active = Date.now();
   }
 
-  // Idle panels return to Overview, but never over unsaved input
+  // Idle panels return to their start page and mode, but never over unsaved input
   _checkIdle() {
-    if (Date.now() - this._active < IDLE || this._dirty) return;
+    const { idle, start, mode } = this._prefs;
+    if (!idle || Date.now() - this._active < idle * 60000 || this._dirty || this._settingsDirty) return;
     if (this._dialog.open) this._dialog.close();
-    if (this._view.tab === "overview") return;
+    const moved = this._mode !== mode || this._view.tab !== start || Object.values(this._filter).some(Boolean);
+    if (!moved) return;
+    this._mode = mode;
     this._filter = { search: "", location: "", tag: "" };
-    this._go({ tab: "overview" });
+    this._go({ tab: start });
   }
 
   // ------------------------------------------------------------- rendering
@@ -310,9 +365,11 @@ class HomeboxPanel extends HTMLElement {
         <button class="icon" data-action="back" aria-label="Back" hidden><ha-icon icon="mdi:arrow-left"></ha-icon></button>
         <h1>Homebox</h1>
         <select aria-label="Collection" hidden></select>
+        <span class="modes" role="group" aria-label="View" hidden><button data-action="mode" data-mode="find">Find</button><button data-action="mode" data-mode="manage">Manage</button></span>
         <button class="icon" data-action="scan" aria-label="Scan a code"><ha-icon icon="mdi:barcode-scan"></ha-icon></button>
-        <button class="icon" data-action="refresh" aria-label="Refresh"><ha-icon icon="mdi:refresh"></ha-icon></button>
-        <a class="icon open" target="_blank" rel="noreferrer" aria-label="Open Homebox"><ha-icon icon="mdi:open-in-new"></ha-icon></a>
+        <button class="icon extra" data-action="refresh" aria-label="Refresh"><ha-icon icon="mdi:refresh"></ha-icon></button>
+        <a class="icon open extra" target="_blank" rel="noreferrer" aria-label="Open Homebox"><ha-icon icon="mdi:open-in-new"></ha-icon></a>
+        <button class="icon" data-action="settings" aria-label="Settings"><ha-icon icon="mdi:cog"></ha-icon></button>
       </div><nav role="tablist">${TABS.map(
         ([id, label, icon]) =>
           `<button role="tab" data-action="tab" data-tab="${id}"><ha-icon icon="${icon}"></ha-icon><span>${label}</span></button>`
@@ -337,7 +394,7 @@ class HomeboxPanel extends HTMLElement {
       this._selected = e.target.value;
       localStorage.setItem("homebox.entry", this._selected);
       this._devices = null;
-      this._go({ tab: "overview" }, false);
+      this._go({ tab: this._prefs.start }, false);
     });
     this._main.addEventListener("input", (e) => {
       const key = e.target.dataset.filter;
@@ -346,8 +403,22 @@ class HomeboxPanel extends HTMLElement {
       this._limit = PAGE;
       this._renderResults();
     });
+    // Settings: this screen's apply at once, Homebox's wait for Save
+    this._main.addEventListener("change", (e) => {
+      const key = e.target.dataset.pref;
+      if (key) {
+        this._prefs[key] = key === "idle" ? Number(e.target.value) : e.target.value;
+        localStorage.setItem(PREFS_KEY, JSON.stringify(this._prefs));
+        this._toast("Saved for this screen");
+      }
+    });
+    this._main.addEventListener("input", (e) => e.target.closest("form.settings") && (this._settingsDirty = true));
+    this._main.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (e.target.matches("form.settings")) this._saveSettings(e.target);
+    });
     // Picking a file uploads it straight away, so it leaves nothing unsaved
-    this._dialog.addEventListener("input", (e) => !e.target.matches('input[type="file"], .kind, .scan-code') && (this._dirty = true));
+    this._dialog.addEventListener("input", (e) => !e.target.matches('input[type="file"], .kind, .scan-code, .link-search') && (this._dirty = true));
     this._dialog.addEventListener("close", () => {
       if (this._dialog.open) return; // already showing something else
       this._dirty = false;
@@ -360,12 +431,17 @@ class HomeboxPanel extends HTMLElement {
     const $ = (s) => this.shadowRoot.querySelector(s);
     const data = this._data;
     const { tab } = this._view;
-    $('[data-action="back"]').hidden = tab === "overview";
-    this.shadowRoot.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+    $('[data-action="back"]').hidden = tab === this._prefs.start;
+    this.shadowRoot.querySelectorAll("nav button").forEach((b) => {
+      b.setAttribute("aria-selected", b.dataset.tab === tab);
+      b.hidden = b.dataset.tab === "devices" && !data?.allow_edits;
+    });
+    $(".modes").hidden = !data?.can_edit;
+    this.shadowRoot.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.mode === this._mode));
     const select = $("header select");
     select.hidden = (this._instances || []).length < 2;
     select.innerHTML = (this._instances || [])
-      .map((i) => `<option value="${esc(i.entry_id)}" ${i === data ? "selected" : ""}>${esc(i.title)}</option>`)
+      .map((i) => `<option value="${esc(i.entry_id)}" ${i.entry_id === data?.entry_id ? "selected" : ""}>${esc(i.title)}</option>`)
       .join("");
     if (!data) {
       this._main.innerHTML = `<div class="empty">${this._instances ? "No Homebox is loaded." : "Loading…"}</div>`;
@@ -373,13 +449,14 @@ class HomeboxPanel extends HTMLElement {
     }
     $("h1").textContent = data.title;
     $("a.open").href = /^https?:/i.test(data.url) ? data.url : "#";
-    // Don't pull the search box out from under someone typing in it
-    const typing = tab === "items" && this.shadowRoot.activeElement?.dataset?.filter === "search";
-    if (typing) return this._renderResults();
+    // Don't pull the search box out from under someone typing in it, or
+    // throw away a half-filled settings form
+    if (this.shadowRoot.activeElement?.dataset?.filter === "search") return this._renderResults();
+    if (tab === "settings" && this._settingsDirty) return;
     const error = data.error ? `<div class="card banner">${esc(data.error)}</div>` : "";
     this._main.innerHTML = error + this[`_tab_${tab}`](data);
-    if (tab === "items") this._renderResults();
-    else this._fillPhotos(this._main);
+    if (this._main.querySelector(".results")) this._renderResults();
+    if (tab !== "items") this._fillPhotos(this._main);
   }
 
   _itemRow(item, extra = "") {
@@ -402,7 +479,8 @@ class HomeboxPanel extends HTMLElement {
     const byId = new Map(data.items.map((i) => [i.id, i]));
     const recent = [...data.items].sort((a, b) => String(b.updated).localeCompare(a.updated)).slice(0, 8);
     const due = data.maintenance.filter((m) => data.due.includes(m.id));
-    return `<div class="tiles">
+    return `<div class="toolbar"><input type="search" data-filter="search" aria-label="Find an item" placeholder="Find an item: name, room, model, IP…" value="${esc(this._filter.search)}"></div>
+    <div class="results"></div><div class="rest"><div class="tiles">
       ${tile("Items", data.items.length, "items")}
       ${tile("Total value", this._money(value(data.items)), "items")}
       ${tile("Insured value", this._money(value(data.items.filter((i) => i.insured))), "items")}
@@ -412,7 +490,7 @@ class HomeboxPanel extends HTMLElement {
     </div>
     ${due.length ? `<h2>Due now</h2>${this._list(due.map((m) => this._maintenanceRow(data, m)), "")}` : ""}
     ${data.expiring.length ? `<h2>Warranties ending soon</h2>${this._list(data.expiring.map((id) => byId.get(id)).map((i) => this._itemRow(i, `Ends ${day(i.warranty)}`)), "")}` : ""}
-    <h2>Recently changed</h2>${this._list(recent.map((i) => this._itemRow(i)), "Nothing here yet.")}`;
+    <h2>Recently changed</h2>${this._list(recent.map((i) => this._itemRow(i)), "Nothing here yet.")}</div>`;
   }
 
   _options(list, selected, any, label = "name") {
@@ -444,12 +522,20 @@ class HomeboxPanel extends HTMLElement {
     if (!box) return;
     const { search, location: place, tag } = this._filter;
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+    // Overview only lists results once something is typed
+    const rest = this._main.querySelector(".rest");
+    if (rest) {
+      rest.hidden = words.length > 0;
+      if (!words.length) return box.replaceChildren();
+    }
     const places = place && this._within(data, place);
+    const tags = new Map(data.tags.map((t) => [t.id, t.name]));
     const items = data.items
       .filter((i) => !places || places.has(i.location_id))
       .filter((i) => !tag || i.tag_ids.includes(tag))
       .filter((i) => {
-        const text = `${i.name} ${i.manufacturer} ${i.model} ${i.serial}`.toLowerCase();
+        const text = [i.name, i.manufacturer, i.model, i.serial, this._locationName(i.location_id),
+          ...i.tag_ids.map((t) => tags.get(t)), ...(i.codes || [])].join(" ").toLowerCase();
         return words.every((w) => text.includes(w));
       })
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -477,10 +563,10 @@ class HomeboxPanel extends HTMLElement {
 
   _maintenanceRow(data, m) {
     const when = m.completed ? `Done ${day(m.completed)}` : `Due ${day(m.scheduled)}`;
-    const done = !m.completed && data.allow_edits ? `<button class="act" data-action="complete" data-id="${esc(m.id)}">Done</button>` : "";
-    return `<div class="row"><button class="item" data-action="item" data-id="${esc(m.item_id)}">
+    const done = !m.completed && data.can_edit ? `<button type="button" class="act" data-action="complete" data-id="${esc(m.id)}">Done</button>` : "";
+    return `<div class="row"><button type="button" class="item" data-action="item" data-id="${esc(m.item_id)}">
       <span class="grow">${esc(m.name)}<div class="sub">${esc(m.item)} · ${when}</div></span></button>${done}
-      ${data.allow_edits ? `<button class="act" data-action="edit-maintenance" data-id="${esc(m.id)}">Edit</button>` : ""}</div>`;
+      ${data.allow_edits ? `<button type="button" class="act" data-action="edit-maintenance" data-id="${esc(m.id)}">Edit</button>` : ""}</div>`;
   }
 
   _tab_upkeep(data) {
@@ -527,6 +613,56 @@ class HomeboxPanel extends HTMLElement {
       <h2>Linked (${linked.length})</h2>${this._list(linked.map(row), "No devices linked yet.")}
       ${ignored.length ? `<p class="empty"><button class="act" data-action="ignored">${this._showIgnored ? "Hide" : "Show"} ${ignored.length} ignored</button></p>` : ""}
       ${this._showIgnored && ignored.length ? this._list(ignored.map(row), "") : ""}`;
+  }
+
+  // -------------------------------------------------------------- settings
+
+  _tab_settings() {
+    const p = this._prefs;
+    const select = (name, label, choices) =>
+      `<label>${label}<select data-pref="${name}">${choices.map(([v, text]) => `<option value="${v}" ${String(p[name]) === String(v) ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
+    const screen = `<h2>This screen</h2><div class="card settings">
+      ${select("mode", "Opens in", [["find", "Find"], ["manage", "Manage"]])}
+      ${select("start", "Start page", [["overview", "Overview"], ["items", "Items"]])}
+      ${select("idle", "Go back to the start after", IDLE_CHOICES)}
+      <p class="buttons"><button type="button" class="act" data-action="refresh">Refresh now</button>
+      <a class="act" href="${esc(this.shadowRoot.querySelector("a.open").href)}" target="_blank" rel="noreferrer">Open Homebox</a></p></div>`;
+    if (!this._hass.user?.is_admin) return screen;
+    const s = this._settings;
+    if (!s) return `${screen}<div class="empty">Loading…</div>`;
+    const check = (name, label) =>
+      `<label class="check"><input type="checkbox" name="${name}" ${s[name] ? "checked" : ""}>${label}</label>`;
+    const chosen = new Set(s.device_attributes);
+    return `${screen}<form class="settings">
+      <h2>Homebox</h2><div class="card">
+        <label>Minutes between refreshes<input name="scan_interval" type="number" min="1" max="1440" required value="${esc(s.scan_interval)}"></label>
+        <label>Warn this many days before a warranty ends<input name="warranty_days" type="number" min="1" max="730" required value="${esc(s.warranty_days)}"></label>
+        <label>Address for links and QR labels<input name="link_url" type="url" placeholder="Blank uses the server address" value="${esc(s.link_url)}"></label>
+        ${check("allow_edits", "Allow changes to Homebox")}
+        ${check("follow_devices", "Update linked items when a device is renamed or moved")}
+        ${check("admin_only", "Only admins can open the panel")}
+      </div>
+      <h2>Shown on device pages</h2><div class="card">
+        <p class="sub">Each attribute ticked here appears on the page of every linked device that has it.</p>
+        ${s.attributes.map((a) => `<label class="check"><input type="checkbox" name="attribute" value="${esc(a)}" ${chosen.has(a) ? "checked" : ""}>${esc(a)}</label>`).join("")}
+      </div>
+      <p><button class="act solid">Save</button></p></form>`;
+  }
+
+  async _saveSettings(form) {
+    const values = new FormData(form);
+    const settings = {
+      scan_interval: Number(values.get("scan_interval")),
+      warranty_days: Number(values.get("warranty_days")),
+      link_url: values.get("link_url").trim(),
+      allow_edits: values.has("allow_edits"),
+      follow_devices: values.has("follow_devices"),
+      admin_only: values.has("admin_only"),
+      device_attributes: values.getAll("attribute"),
+    };
+    if (!(await this._do("save_settings", { settings }, "Saved"))) return;
+    this._settingsDirty = false;
+    this._loadSettings();
   }
 
   // --------------------------------------------------------------- dialogs
@@ -582,7 +718,7 @@ class HomeboxPanel extends HTMLElement {
     const photos = item.photos.length
       ? `<div class="photos">${item.photos.map((p) => `<img alt="Photo" data-photo="${esc(item.id)}/${esc(p)}">`).join("")}</div>`
       : "";
-    const readOnly = { ...data, allow_edits: false };
+    const readOnly = { ...data, allow_edits: false, can_edit: false };
     this._open(
       item.name,
       `${photos}<dl class="details">${details.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
@@ -1110,6 +1246,8 @@ class HomeboxPanel extends HTMLElement {
     if (action === "tab") return this._go({ tab: set.tab });
     if (action === "back") return this._back();
     if (action === "close") return this._dialog.close();
+    if (action === "mode") return this._setMode(set.mode);
+    if (action === "settings") return this._view.tab === "settings" || this._unsaved() ? undefined : this._go({ tab: "settings" });
     if (!data) return;
     if (action === "scan") return this._scan();
     if (action === "scan-open") return this._showMatch({ kind: "item", id: set.id, entry_id: data.entry_id });
@@ -1183,6 +1321,11 @@ class HomeboxPanel extends HTMLElement {
       return this._confirm("Delete this file?", "This can't be undone.",
         () => this._do("delete_attachment", { item_id: item.id, attachment_id: set.id }, "Deleted"));
     }
+    if (action === "pick") {
+      this._picked = set.id;
+      this._dialog.querySelectorAll(".pick").forEach((b) => b.setAttribute("aria-pressed", b.dataset.id === set.id));
+      return;
+    }
     if (action === "link") return this._linkDialog(set.id);
     if (action === "import") return this._importDialog(set.id);
     if (action === "areas")
@@ -1193,17 +1336,44 @@ class HomeboxPanel extends HTMLElement {
 
   _linkDialog(deviceId) {
     const device = this._devices.devices.find((d) => d.id === deviceId);
-    const free = this._data.items.filter((i) => !i.device_id).sort((a, b) => a.name.localeCompare(b.name));
-    const matches = device.matches.map((id) => free.find((i) => i.id === id)).filter(Boolean);
-    const rest = free.filter((i) => !device.matches.includes(i.id));
+    this._picked = device.matches[0] || "";
     this._open(
       `Link ${device.name}`,
-      `<label>Homebox item<select name="item" required>${matches.length ? `<optgroup label="Likely">${this._options(matches, matches[0].id, null)}</optgroup>` : `<option value="">Choose an item</option>`}
-        <optgroup label="All items">${this._options(rest, null, null)}</optgroup></select></label>
+      `<input type="search" class="link-search" aria-label="Search items" placeholder="Name, maker, model or room" autocomplete="off">
+       <div class="dialog-list picks"></div>
        <p class="sub">Blank maker, model and serial fields are filled from the device. Nothing already there is changed.</p>`,
-      (form) => this._do("link", { item_id: form.get("item"), device_id: deviceId }, "Linked"),
+      async () => {
+        if (!this._picked) return this._toast("Choose an item") && false;
+        return this._do("link", { item_id: this._picked, device_id: deviceId }, "Linked");
+      },
       "Link"
     );
+    const search = this._dialog.querySelector(".link-search");
+    search.addEventListener("input", () => this._renderPicks(device, search.value));
+    // Enter searches; it must not link whatever happens to be chosen
+    search.addEventListener("keydown", (e) => e.key === "Enter" && e.preventDefault());
+    this._renderPicks(device, "");
+  }
+
+  _renderPicks(device, query) {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const rank = (i) => (device.matches.includes(i.id) ? device.matches.indexOf(i.id) : device.matches.length);
+    const found = this._data.items
+      .filter((i) => {
+        const text = `${i.name} ${i.manufacturer} ${i.model} ${i.serial} ${this._locationName(i.location_id)}`.toLowerCase();
+        return words.every((w) => text.includes(w));
+      })
+      .sort((a, b) => !!a.device_id - !!b.device_id || rank(a) - rank(b) || a.name.localeCompare(b.name));
+    // What can't be seen can't be linked
+    if (!found.slice(0, PICKS).some((i) => i.id === this._picked)) this._picked = "";
+    const rows = found.slice(0, PICKS).map((i) => {
+      const about = [this._locationName(i.location_id), i.manufacturer, i.model].filter(Boolean).join(" · ");
+      const note = i.device_id ? "Linked to another device" : device.matches.includes(i.id) ? "Likely match" : "";
+      return `<div class="row"><button type="button" class="item pick" data-action="pick" data-id="${esc(i.id)}" aria-pressed="${i.id === this._picked}" ${i.device_id ? "disabled" : ""}>
+        <span class="grow">${esc(i.name)}<div class="sub">${esc(about)}${note ? ` · ${note}` : ""}</div></span></button></div>`;
+    });
+    if (found.length > PICKS) rows.push(`<div class="empty">${found.length - PICKS} more. Keep typing to narrow it down.</div>`);
+    this._dialog.querySelector(".picks").innerHTML = rows.join("") || `<div class="empty">No items match.</div>`;
   }
 
   _importDialog(deviceId) {

@@ -43,6 +43,7 @@ const panel = document.createElement("homebox-ha-panel");
 panel.hass = {
   connection,
   auth: { external },
+  user: { is_admin: window.admin },
   callWS: async (m) => { window.calls.push(m); return window.backend(m); },
   fetchWithAuth: async () => new Response("", { status: 404 }),
 };
@@ -152,7 +153,7 @@ def playwright():
 def open_panel(playwright):
     browsers = []
 
-    def open_(origin="https://panel.test", companion=False, camera=None, edits=True):
+    def open_(origin="https://panel.test", companion=False, camera=None, edits=True, mode="manage", admin=True):
         args = []
         if camera:
             args = [
@@ -198,12 +199,32 @@ def open_panel(playwright):
                     "attachments": [{"id": "a", "title": "Manual", "type": "manual"}],
                     "location": {"id": GARAGE, "name": "Garage"},
                 }  # fmt: skip
+            if message["type"] == "homebox_ha/devices":
+                return {
+                    "missing_areas": [],
+                    "devices": [{
+                        "id": "tv", "name": "Roku", "manufacturer": "Roku", "model": "",
+                        "area": "Den", "item_id": None, "item_name": None,
+                        "matches": [], "ignored": False,
+                    }],
+                }  # fmt: skip
+            if message["type"] == "homebox_ha/settings":
+                return {
+                    "scan_interval": 15, "warranty_days": 90, "admin_only": True,
+                    "allow_edits": True, "follow_devices": False, "link_url": "",
+                    "device_attributes": ["Power or battery type"],
+                    "attributes": ["IP address", "Power or battery type", "Location"],
+                }  # fmt: skip
             return None
 
         page.route("**/*", serve)
         page.expose_function("instance", lambda: data)
         page.expose_function("backend", backend)
-        page.add_init_script(f"window.companion = {str(companion).lower()}")
+        page.add_init_script(
+            f"window.companion = {str(companion).lower()};"
+            f"window.admin = {str(admin).lower()};"
+            f"localStorage.getItem('homebox.prefs') ?? localStorage.setItem('homebox.prefs', '{{\"mode\":\"{mode}\"}}')"
+        )
         page.goto(origin + "/")
         page.locator("homebox-ha-panel h2").first.wait_for()
         return page
@@ -234,7 +255,7 @@ def test_plain_http(open_panel):
     assert page.locator("video").count() == 0
     assert page.locator(".scan-photo").get_attribute("capture") == "environment"
     page.locator(".scan-code").fill("SN-1")
-    page.get_by_role("button", name="Find").click()
+    page.locator("dialog").get_by_role("button", name="Find").click()
     title(page, "Cordless drill")
     assert not page.errors and not page.elsewhere
 
@@ -385,7 +406,7 @@ def test_companion_app_scanner(open_panel):
     reply("bar_code/scan_result", {"rawValue": EAN, "format": "ean_13"})
     title(page, "Cordless drill")
     assert sent() == ["bar_code/scan", "bar_code/close"]
-    page.get_by_role("button", name="Cancel").click()
+    page.get_by_role("button", name="Close").click()
 
     page.locator('button[data-action="scan"]').click()
     reply("bar_code/aborted", {"reason": "alternative_options"})
@@ -451,3 +472,70 @@ def test_view_without_editing(open_panel):
     page.get_by_role("button", name="QR label").click()
     sync_api.expect(page.locator("dialog .qr")).to_be_visible()
     sync_api.expect(page.locator("dialog p.sub")).to_have_text("Garage")
+
+
+def test_find_mode_is_read_only(open_panel):
+    page = open_panel(mode="find")
+    assert page.locator('nav button[data-tab="devices"]').is_hidden()
+    search = page.locator('input[data-filter="search"]')
+    search.fill("garage drill")
+    sync_api.expect(page.locator(".rest")).to_be_hidden()
+    page.locator('.results button[data-action="item"]').click()
+    title(page, "Cordless drill")
+    # Nothing here changes anything; maintenance is still ticked off under Upkeep
+    assert dialog_actions(page) == ["download", "item", "qr", "close"]
+    page.get_by_role("button", name="Close").click()
+    page.get_by_role("button", name="Manage").click()
+    sync_api.expect(page.locator('nav button[data-tab="devices"]')).to_be_visible()
+    page.locator('nav button[data-tab="upkeep"]').click()
+    sync_api.expect(page.get_by_role("button", name="Done")).to_be_visible()
+    page.get_by_role("button", name="Find").click()
+    sync_api.expect(page.get_by_role("button", name="Done")).to_be_visible()
+    assert page.locator('[data-action="edit-maintenance"]').count() == 0
+    assert not page.errors
+
+
+def test_maintenance_row_in_editor_does_not_save(open_panel):
+    page = open_panel()
+    open_item(page, "Cordless drill")
+    page.get_by_role("button", name="Edit", exact=True).click()
+    page.locator('dialog button.item[data-action="item"]').click()
+    title(page, "Cordless drill")
+    assert not any(c["type"].endswith("save_item") for c in page.evaluate("calls"))
+
+
+def test_link_by_searching(open_panel):
+    page = open_panel()
+    page.locator('nav button[data-tab="devices"]').click()
+    page.get_by_role("button", name="Link", exact=True).click()
+    title(page, "Link Roku")
+    search = page.locator(".link-search")
+    search.fill("char")
+    sync_api.expect(page.locator(".pick")).to_have_count(1)
+    search.press("Enter")
+    assert not any(c["type"].endswith("/link") for c in page.evaluate("calls"))
+    page.locator(".pick").click()
+    page.locator("dialog .solid").click()
+    sync_api.expect(page.locator("dialog")).to_be_hidden()
+    link = next(c for c in page.evaluate("calls") if c["type"].endswith("/link"))
+    assert link["device_id"] == "tv" and link["item_id"].startswith("4444")
+
+
+def test_settings(open_panel):
+    page = open_panel()
+    page.get_by_role("button", name="Settings").click()
+    page.locator('select[data-pref="mode"]').select_option("find")
+    assert '"mode":"find"' in page.evaluate("localStorage.getItem('homebox.prefs')")
+    page.locator('input[name="attribute"][value="IP address"]').check()
+    page.get_by_role("button", name="Save").click()
+    sync_api.expect(page.locator(".toast")).to_have_text("Saved")
+    sent = next(c for c in page.evaluate("calls") if c["type"].endswith("save_settings"))
+    assert sent["settings"]["device_attributes"] == ["IP address", "Power or battery type"]
+    assert not page.errors
+
+
+def test_settings_for_others_are_screen_only(open_panel):
+    page = open_panel(admin=False)
+    page.get_by_role("button", name="Settings").click()
+    sync_api.expect(page.locator('select[data-pref="idle"]')).to_be_visible()
+    assert page.locator("form.settings").count() == 0

@@ -7,6 +7,8 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 ## What you get
 
 - **Panel:** overview, searchable items, places, upkeep and devices.
+  - **Find** view for looking things up and ticking off maintenance; **Manage** view for changes.
+  - A settings page for how each screen behaves and, for admins, the integration's options.
   - Add, edit and delete items, including their custom fields.
   - Items open read-only; **Edit** changes them.
   - Add, rename, move and delete rooms and containers such as storage tubs.
@@ -16,6 +18,9 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
   - [Scan](#scanning) those labels and product barcodes to find, or add, an item.
 - **Device sync:** link Home Assistant devices to Homebox items, or add a device as a new item
   with its maker, model, serial number and area.
+- **Item details on device pages:** a linked item's attributes, such as its battery type or an IP
+  address field, appear as diagnostic sensors on the device's own page. You choose which attributes
+  under the panel's settings; `Power or battery type` is on to begin with.
 - **Sensors:** items, locations, total value, insured value, warranties ending and maintenance due.
 - **Calendar:** scheduled maintenance and warranty end dates.
 - **Actions:** `homebox_ha.create_item`, `homebox_ha.add_maintenance`,

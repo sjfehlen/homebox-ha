@@ -22,7 +22,14 @@ from .api import HomeboxError
 from .const import (
     DOMAIN,
     LINK_FIELD,
+    BUILTIN_ATTRIBUTES,
+    OPT_ADMIN_ONLY,
     OPT_ALLOW_EDITS,
+    OPT_DEVICE_ATTRIBUTES,
+    OPT_FOLLOW,
+    OPT_LINK_URL,
+    OPT_SCAN_INTERVAL,
+    OPT_WARRANTY_DAYS,
     SIGNAL_UPDATED,
 )
 from .coordinator import HomeboxCoordinator, browser_url, linked_device
@@ -493,6 +500,84 @@ async def ws_add_link(hass, coordinator, msg):
     )
 
 
+# The options the panel's settings page can change
+SETTINGS = (
+    OPT_SCAN_INTERVAL,
+    OPT_WARRANTY_DAYS,
+    OPT_ADMIN_ONLY,
+    OPT_ALLOW_EDITS,
+    OPT_FOLLOW,
+    OPT_LINK_URL,
+    OPT_DEVICE_ATTRIBUTES,
+)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/settings", vol.Required("entry_id"): str}
+)
+@websocket_api.require_admin
+@callback
+def ws_settings(hass, connection, msg) -> None:
+    coordinator = _coordinator(hass, msg["entry_id"])
+    fields = {
+        name
+        for item in coordinator.data["items"]
+        for name in item["attributes"]
+    }
+    chosen = coordinator.option(OPT_DEVICE_ATTRIBUTES)
+    connection.send_result(
+        msg["id"],
+        {
+            **{key: coordinator.option(key) for key in SETTINGS},
+            "attributes": [
+                *sorted(
+                    (fields | set(chosen)) - set(BUILTIN_ATTRIBUTES), key=str.casefold
+                ),
+                *BUILTIN_ATTRIBUTES,
+            ],
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/save_settings",
+        vol.Required("entry_id"): str,
+        vol.Required("settings"): vol.Schema(
+            {
+                vol.Optional(OPT_SCAN_INTERVAL): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=1440)
+                ),
+                vol.Optional(OPT_WARRANTY_DAYS): vol.All(
+                    vol.Coerce(int), vol.Range(min=1, max=730)
+                ),
+                vol.Optional(OPT_ADMIN_ONLY): bool,
+                vol.Optional(OPT_ALLOW_EDITS): bool,
+                vol.Optional(OPT_FOLLOW): bool,
+                vol.Optional(OPT_LINK_URL): vol.Any(
+                    "", vol.Match(r"^(?i:https?)://[^\s/]\S*$")
+                ),
+                vol.Optional(OPT_DEVICE_ATTRIBUTES): [
+                    vol.All(cv.string, vol.Length(min=1, max=255))
+                ],
+            }
+        ),
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_save_settings(hass, connection, msg) -> None:
+    """Change the integration's options; admins only, even with editing off."""
+    entry = _coordinator(hass, msg["entry_id"]).config_entry
+    changes = dict(msg["settings"])
+    if OPT_LINK_URL in changes:
+        changes[OPT_LINK_URL] = changes[OPT_LINK_URL].rstrip("/")
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, **changes}
+    )
+    connection.send_result(msg["id"])
+
+
 class FileView(HomeAssistantView):
     """Hand files through, so the browser never needs the Homebox key.
 
@@ -606,6 +691,8 @@ def async_register(hass: HomeAssistant) -> None:
         ws_save_attachment,
         ws_delete_attachment,
         ws_add_link,
+        ws_settings,
+        ws_save_settings,
     ):
         websocket_api.async_register_command(hass, command)
     for view in (FileView, QrView, UploadView):

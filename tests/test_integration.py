@@ -806,3 +806,46 @@ async def test_links_use_the_chosen_address(hass, server, hass_ws_client, hass_c
     )
     await hass.async_block_till_done()
     assert entry.options["link_url"] == "https://homebox.example.com"
+
+
+async def test_attributes_on_the_device_page(hass, server, entry, ws):
+    tv = device(hass)
+    result = await ws(
+        "create_item",
+        changes={
+            "name": "TV",
+            "purchaseDate": "2025-03-01",
+            "fields": [
+                {"type": "text", "name": "Power or battery type", "textValue": "2x AAA"},
+                {"type": "text", "name": "IP address", "textValue": "10.0.0.9"},
+            ],
+        },
+    )
+    item_id = result["result"]["id"] if isinstance(result["result"], dict) else result["result"]
+    assert (await ws("link", item_id=item_id, device_id=tv.id))["success"]
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+
+    def shown():
+        return {
+            e.original_name: hass.states.get(e.entity_id).state
+            for e in er.async_entries_for_device(registry, tv.id)
+            if e.platform == DOMAIN
+        }
+
+    assert shown() == {"Power or battery type": "2x AAA"}
+    # The device stays its owner's
+    assert dr.async_get(hass).async_get(tv.id).config_entry_id != entry.entry_id
+
+    offered = (await ws("settings"))["result"]
+    assert {"IP address", "Bought on", "Location"} <= set(offered["attributes"])
+    assert (await ws("save_settings", settings={"device_attributes": ["IP address", "Bought on"]}))["success"]
+    await hass.async_block_till_done()
+    assert shown() == {"IP address": "10.0.0.9", "Bought on": "2025-03-01"}
+
+    assert (await ws("link", item_id=item_id, device_id=None))["success"]
+    await hass.async_block_till_done()
+    assert shown() == {}
+
+    bad = await ws("save_settings", settings={"link_url": "nope"})
+    assert not bad["success"]
