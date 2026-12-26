@@ -48,6 +48,13 @@ Nothing changes until you ask for it.
 - Editing an item sends what you changed and keeps everything else.
 - Linking a device fills only blank maker, model and serial fields, and stores the device in a
   custom field called `Home Assistant`.
+- Importing or linking a device tags the item with the device's maker, creating the tag if needed.
+  Tags the item already has are kept.
+- **Update linked items when a device is renamed or moved** is an option, off by default. With it
+  on, renaming a linked device renames its item, and changing its area moves the item to the
+  location of that name, creating it if needed. It acts on changes made from then on, and Home
+  Assistant's name and area replace any you set in Homebox. Archived items are left alone, as is
+  an item already in a tub or shelf inside the new room. Renaming an area does not move items.
 - Turn off **Allow changes to Homebox** in the integration's options to make it read-only.
 - QR labels open the server address you set up with. If your phone reaches Homebox at another
   address, put it in the **Address QR labels open** option before printing.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 import voluptuous as vol
@@ -14,8 +15,9 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.typing import ConfigType
@@ -30,6 +32,7 @@ from .const import (
     DOMAIN,
     OPT_ADMIN_ONLY,
     OPT_ALLOW_EDITS,
+    OPT_FOLLOW,
     OPT_SCAN_INTERVAL,
     SIGNAL_UPDATED,
 )
@@ -38,6 +41,7 @@ from .coordinator import HomeboxConfigEntry, HomeboxCoordinator
 PLATFORMS = [Platform.CALENDAR, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 ENTRY = {vol.Required("config_entry_id"): str}
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -234,9 +238,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeboxConfigEntry) -> b
 
     entry.async_on_unload(coordinator.async_add_listener(updated))
     entry.async_on_unload(entry.add_update_listener(_async_apply_options))
+    _async_follow_devices(hass, entry)
     await _async_register_panel(hass, entry)
     updated()
     return True
+
+
+@callback
+def _async_follow_devices(hass: HomeAssistant, entry: HomeboxConfigEntry) -> None:
+    """Carry device renames and moves over to linked items, if asked to."""
+    coordinator = entry.runtime_data
+
+    async def follow(device_id: str, renamed: bool, moved: bool) -> None:
+        try:
+            await sync.async_follow(hass, coordinator, device_id, renamed, moved)
+        except HomeAssistantError as err:
+            _LOGGER.warning("Could not update the Homebox item: %s", err)
+
+    @callback
+    def device_changed(event) -> None:
+        if event.data["action"] != "update" or not (
+            coordinator.option(OPT_FOLLOW) and coordinator.option(OPT_ALLOW_EDITS)
+        ):
+            return
+        renamed = bool({"name", "name_by_user"} & set(event.data["changes"]))
+        moved = "area_id" in event.data["changes"]
+        if renamed or moved:
+            entry.async_create_task(
+                hass, follow(event.data["device_id"], renamed, moved)
+            )
+
+    entry.async_on_unload(
+        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, device_changed)
+    )
 
 
 async def _async_register_panel(

@@ -13,12 +13,14 @@ OPT_ALLOW_EDITS = "allow_edits"
 OPT_WARRANTY_DAYS = "warranty_days"
 OPT_IGNORED = "ignored_devices"
 OPT_LINK_URL = "link_url"  # where QR labels point, if not the API address
+OPT_FOLLOW = "follow_devices"  # carry device renames and moves to Homebox
 
 DEFAULTS = {
     OPT_SCAN_INTERVAL: 15,  # minutes
     OPT_ADMIN_ONLY: True,
     OPT_ALLOW_EDITS: True,
     OPT_WARRANTY_DAYS: 90,
+    OPT_FOLLOW: False,
     "link_url": "",
 }
 

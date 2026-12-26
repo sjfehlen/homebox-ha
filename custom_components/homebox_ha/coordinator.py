@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date, timedelta
 from typing import Any
@@ -95,6 +96,7 @@ class HomeboxCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=timedelta(minutes=self._option(entry, OPT_SCAN_INTERVAL)),
         )
         self.client = client
+        self.follow_lock = asyncio.Lock()
         # Item details by id, fetched again only when Homebox says they changed
         self._cache: dict[str, dict[str, Any]] = {}
 

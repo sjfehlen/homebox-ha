@@ -144,6 +144,10 @@ async def async_link(
             if not current.get(key)
         }
     changes["fields"] = _link_fields(current.get("fields"), device_id)
+    if device_id and (brand := _device(hass, device_id).manufacturer):
+        own = [t["id"] for t in current.get("tags") or []]
+        new = await async_tags(coordinator, [brand])
+        changes["tagIds"] = own + [t for t in new if t not in own]
     await coordinator.async_change("update_item", item_id, changes)
 
 
@@ -155,6 +159,50 @@ async def async_location_for(
         if location["name"].casefold() == name.casefold():
             return location["id"]
     return (await coordinator.async_change("create_location", name))["id"]
+
+
+def _within(
+    locations: list[dict[str, Any]], location_id: str | None, ancestor: str
+) -> bool:
+    """Whether a location is the ancestor, or somewhere inside it."""
+    parents = {loc["id"]: loc["parent"] for loc in locations}
+    while location_id:
+        if location_id == ancestor:
+            return True
+        location_id = parents.get(location_id)
+    return False
+
+
+async def async_follow(
+    hass: HomeAssistant,
+    coordinator: HomeboxCoordinator,
+    device_id: str,
+    renamed: bool,
+    moved: bool,
+) -> None:
+    """Give a linked item its device's new name or area."""
+    # One at a time, so devices moved together share one new location
+    async with coordinator.follow_lock:
+        device = dr.async_get(hass).async_get(device_id)
+        if not device:
+            return
+        # Archived items are retired or in storage, so they stay put
+        for item in coordinator.data["items"]:
+            if item["device_id"] != device_id:
+                continue
+            changes: dict[str, Any] = {}
+            if renamed and _name(device) and _name(device) != item["name"]:
+                changes["name"] = _name(device)
+            area = device.area_id and ar.async_get(hass).async_get_area(device.area_id)
+            if moved and area:
+                location = await async_location_for(coordinator, area.name)
+                # A tub or shelf inside the room is more exact than the room
+                if not _within(
+                    coordinator.data["locations"], item["location_id"], location
+                ):
+                    changes["locationId"] = location
+            if changes:
+                await coordinator.async_change("update_item", item["id"], changes)
 
 
 async def async_tags(coordinator: HomeboxCoordinator, names: list[str]) -> list[str]:
@@ -209,8 +257,12 @@ async def async_import(
         if not kind:
             raise HomeAssistantError(f"Homebox has no item type called {type_name}")
         changes["entityTypeId"] = kind["id"]
-    if tags:
-        changes["tagIds"] = await async_tags(coordinator, tags)
+    names = [*(tags or []), *([device.manufacturer] if device.manufacturer else [])]
+    if names:
+        # A tag asked for by the brand's own name is only added once
+        changes["tagIds"] = list(
+            dict.fromkeys(await async_tags(coordinator, names))
+        )
     return await coordinator.async_change(
         "create_item", _name(device) or "Device", location_id, changes
     )

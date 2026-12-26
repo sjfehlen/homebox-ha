@@ -53,6 +53,7 @@
           "warranty_days": "Warn this many days before a warranty ends",
           "admin_only": "Only admins can open the panel",
           "allow_edits": "Allow changes to Homebox",
+          "follow_devices": "Update linked items when a device is renamed or moved",
           "link_url": "Address QR labels open (blank uses the server address)"
         }
       }

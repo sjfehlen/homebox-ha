@@ -26,6 +26,7 @@ from .const import (
     DOMAIN,
     OPT_ADMIN_ONLY,
     OPT_ALLOW_EDITS,
+    OPT_FOLLOW,
     OPT_LINK_URL,
     OPT_SCAN_INTERVAL,
     OPT_WARRANTY_DAYS,
@@ -191,6 +192,7 @@ class HomeboxOptionsFlow(OptionsFlow):
                     ),
                     required(OPT_ADMIN_ONLY): bool,
                     required(OPT_ALLOW_EDITS): bool,
+                    required(OPT_FOLLOW): bool,
                     vol.Optional(
                         OPT_LINK_URL,
                         description={"suggested_value": options.get(OPT_LINK_URL)},

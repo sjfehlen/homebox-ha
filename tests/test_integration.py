@@ -232,7 +232,7 @@ async def test_import_action_sets_type_and_template_fields(hass, server, entry):
     )
     made = await detail(hass, server, response["item_id"])
     assert made["entityType"]["name"] == "Network"
-    assert sorted(t["name"] for t in made["tags"]) == ["Electronics", "Networking"]
+    assert sorted(t["name"] for t in made["tags"]) == ["Acme", "Electronics", "Networking"]
     await hass.services.async_call(
         DOMAIN,
         "create_tags",
@@ -267,6 +267,45 @@ async def test_archived_items_keep_their_link(hass, server, entry, ws):
     assert state(hass, entry, "items").state == "0"
     assert (await ws("devices"))["result"]["devices"][0]["item_id"] == item_id
     assert not (await ws("import", device_id=tv.id))["success"]
+
+
+async def test_follow_renames_and_moves(hass, server, entry, ws):
+    tv = device(hass)
+    await hass.services.async_call(
+        DOMAIN,
+        "import_device",
+        {"config_entry_id": entry.entry_id, "device_id": tv.id},
+        blocking=True,
+    )
+    registry = dr.async_get(hass)
+    item_id = entry.runtime_data.data["items"][0]["id"]
+    tags = (await detail(hass, server, item_id))["tags"]
+    assert [t["name"] for t in tags] == ["Acme"]
+
+    async def change(**changes):
+        registry.async_update_device(tv.id, **changes)
+        await hass.async_block_till_done()
+        found = await detail(hass, server, item_id)
+        return found["name"], found["parent"]["name"]
+
+    office = ar.async_get(hass).async_get_or_create("Office").id
+
+    # Off unless asked for
+    assert await change(name_by_user="Ignored") == ("Living Room TV", "Den")
+
+    hass.config_entries.async_update_entry(entry, options={"follow_devices": True})
+    await hass.async_block_till_done()
+    assert await change(name_by_user="Wall TV") == ("Wall TV", "Den")
+    assert await change(area_id=office) == ("Wall TV", "Office")
+    # No area leaves the item where it was
+    assert await change(area_id=None) == ("Wall TV", "Office")
+
+    # Read only wins
+    hass.config_entries.async_update_entry(
+        entry, options={"follow_devices": True, "allow_edits": False}
+    )
+    await hass.async_block_till_done()
+    assert await change(name_by_user="Other") == ("Wall TV", "Office")
 
 
 async def test_ignore(hass, server, entry, ws):
