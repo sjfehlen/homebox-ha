@@ -1,0 +1,202 @@
+"""Holds the latest snapshot of one Homebox collection."""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, timedelta
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .api import HomeboxClient, HomeboxError, InvalidAuth
+from .const import (
+    DEFAULTS,
+    DOMAIN,
+    LINK_FIELD,
+    MAINTENANCE_SOON_DAYS,
+    OPT_SCAN_INTERVAL,
+    OPT_WARRANTY_DAYS,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+type HomeboxConfigEntry = ConfigEntry[HomeboxCoordinator]
+
+
+def parse_date(value: str | None) -> date | None:
+    """Homebox sends "" or a year-one date for "not set"."""
+    try:
+        parsed = date.fromisoformat((value or "")[:10])
+    except ValueError:
+        return None
+    return parsed if parsed.year > 1900 else None
+
+
+def flatten_tree(
+    nodes: list[dict[str, Any]], path: str = "", parent: str | None = None
+) -> list[dict[str, Any]]:
+    out = []
+    for node in nodes or []:
+        here = f"{path} / {node['name']}" if path else node["name"]
+        out.append(
+            {"id": node["id"], "name": node["name"], "path": here, "parent": parent}
+        )
+        out.extend(flatten_tree(node.get("children"), here, node["id"]))
+    return out
+
+
+def linked_device(detail: dict[str, Any]) -> str | None:
+    for field in detail.get("fields") or []:
+        if field["name"] == LINK_FIELD and field.get("textValue"):
+            return field["textValue"]
+    return None
+
+
+def _item(detail: dict[str, Any]) -> dict[str, Any]:
+    """The part of an item that lists and sensors need."""
+    location = detail.get("location") or {}
+    expires = parse_date(detail.get("warrantyExpires"))
+    return {
+        "id": detail["id"],
+        "name": detail["name"],
+        "quantity": detail.get("quantity", 1),
+        "type_id": (detail.get("entityType") or {}).get("id"),
+        "price": detail.get("purchasePrice") or 0,
+        "insured": detail.get("insured", False),
+        "location_id": location.get("id"),
+        "tag_ids": [t["id"] for t in detail.get("tags") or []],
+        "manufacturer": detail.get("manufacturer") or "",
+        "model": detail.get("modelNumber") or "",
+        "serial": detail.get("serialNumber") or "",
+        "warranty": expires.isoformat() if expires else None,
+        "lifetime": detail.get("lifetimeWarranty", False),
+        "thumbnail": detail.get("thumbnailId") or detail.get("imageId"),
+        "device_id": linked_device(detail),
+        "updated": detail.get("updatedAt"),
+    }
+
+
+class HomeboxCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    config_entry: HomeboxConfigEntry
+
+    def __init__(
+        self, hass: HomeAssistant, entry: HomeboxConfigEntry, client: HomeboxClient
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"Homebox {entry.title}",
+            update_interval=timedelta(minutes=self._option(entry, OPT_SCAN_INTERVAL)),
+        )
+        self.client = client
+        # Item details by id, fetched again only when Homebox says they changed
+        self._cache: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _option(entry: ConfigEntry, key: str) -> Any:
+        return entry.options.get(key, DEFAULTS[key])
+
+    def option(self, key: str) -> Any:
+        return self._option(self.config_entry, key)
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        client = self.client
+        try:
+            group = await client.group()
+            summaries = await client.items()
+            stale = [
+                s["id"]
+                for s in summaries
+                if self._cache.get(s["id"], {}).get("updated") != s["updatedAt"]
+            ]
+            for detail in await client.details(stale):
+                self._cache[detail["id"]] = _item(detail)
+            self._cache = {s["id"]: self._cache[s["id"]] for s in summaries}
+            data = {
+                "currency": group.get("currency") or "USD",
+                "items": list(self._cache.values()),
+                "locations": flatten_tree(await client.tree()),
+                "tags": [
+                    {"id": t["id"], "name": t["name"]} for t in await client.tags()
+                ],
+                "types": [
+                    {"id": t["id"], "name": t["name"]}
+                    for t in await client.entity_types()
+                    if not t["isLocation"]
+                ],
+                "maintenance": [
+                    {
+                        "id": m["id"],
+                        "item_id": m.get("itemID"),
+                        "item": m.get("itemName", ""),
+                        "name": m["name"],
+                        "description": m.get("description", ""),
+                        "cost": float(m.get("cost") or 0),
+                        "scheduled": (d := parse_date(m.get("scheduledDate")))
+                        and d.isoformat(),
+                        "completed": (c := parse_date(m.get("completedDate")))
+                        and c.isoformat(),
+                    }
+                    for m in await client.maintenance()
+                ],
+            }
+        except InvalidAuth as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except HomeboxError as err:
+            raise UpdateFailed(str(err)) from err
+        return data
+
+    async def async_change(self, method: str, *args: Any) -> Any:
+        """Run a client call that changes Homebox, then read it back."""
+        try:
+            result = await getattr(self.client, method)(*args)
+        except InvalidAuth as err:
+            self.config_entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(str(err)) from err
+        except HomeboxError as err:
+            raise HomeAssistantError(str(err)) from err
+        await self.async_refresh()
+        return result
+
+    # Views of the data shared by sensors, the calendar and the panel
+
+    def warranties_expiring(self) -> list[dict[str, Any]]:
+        today = dt_util.now().date()
+        until = today + timedelta(days=self.option(OPT_WARRANTY_DAYS))
+        return sorted(
+            (
+                i
+                for i in self.data["items"]
+                if i["warranty"]
+                and not i["lifetime"]
+                and today <= date.fromisoformat(i["warranty"]) <= until
+            ),
+            key=lambda i: i["warranty"],
+        )
+
+    def maintenance_due(self) -> list[dict[str, Any]]:
+        until = dt_util.now().date() + timedelta(days=MAINTENANCE_SOON_DAYS)
+        return sorted(
+            (
+                m
+                for m in self.data["maintenance"]
+                if m["scheduled"]
+                and not m["completed"]
+                and date.fromisoformat(m["scheduled"]) <= until
+            ),
+            key=lambda m: m["scheduled"],
+        )
+
+
+def device_info(entry: ConfigEntry) -> dict[str, Any]:
+    return {
+        "identifiers": {(DOMAIN, entry.unique_id)},
+        "name": entry.title,
+        "manufacturer": "Homebox",
+        "configuration_url": entry.data["url"],
+    }

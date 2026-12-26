@@ -1,0 +1,13 @@
+{
+  "domain": "homebox_ha",
+  "name": "Homebox-ha",
+  "codeowners": ["@sjfehlen"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/sjfehlen/homebox-ha",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/sjfehlen/homebox-ha/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

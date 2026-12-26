@@ -1,0 +1,60 @@
+refresh:
+  fields:
+    config_entry_id: &entry
+      required: true
+      selector:
+        config_entry:
+          integration: homebox_ha
+create_item:
+  fields:
+    config_entry_id: *entry
+    name:
+      required: true
+      selector:
+        text:
+    location:
+      selector:
+        text:
+    description:
+      selector:
+        text:
+          multiline: true
+    quantity:
+      selector:
+        number:
+          min: 0
+          max: 100000
+          mode: box
+    price:
+      selector:
+        number:
+          min: 0
+          max: 100000000
+          step: 0.01
+          mode: box
+    manufacturer:
+      selector:
+        text:
+    model:
+      selector:
+        text:
+    serial:
+      selector:
+        text:
+add_maintenance:
+  fields:
+    config_entry_id: *entry
+    item:
+      required: true
+      selector:
+        text:
+    name:
+      required: true
+      selector:
+        text:
+    date:
+      selector:
+        date:
+    description:
+      selector:
+        text:

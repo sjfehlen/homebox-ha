@@ -1,0 +1,685 @@
+// Homebox panel for Home Assistant. Lists come from the homebox_ha/subscribe
+// feed; one item's details and the device list are fetched when opened.
+// No external imports.
+
+const TABS = [
+  ["overview", "Overview", "mdi:view-dashboard"],
+  ["items", "Items", "mdi:package-variant-closed"],
+  ["places", "Places", "mdi:map-marker"],
+  ["upkeep", "Upkeep", "mdi:wrench-clock"],
+  ["devices", "Devices", "mdi:devices"],
+];
+const IDLE = 5 * 60 * 1000; // after this long untouched the panel goes home
+const PAGE = 60;
+const STATE_KEY = "homeboxPanel"; // our part of history.state
+
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
+  );
+const day = (iso) => {
+  if (!iso) return "";
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+};
+const realDate = (value) => (value && value.slice(0, 4) > "1900" ? value.slice(0, 10) : "");
+const today = () => {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+};
+
+const STYLE = `
+:host { display:block; height:100%; overflow:auto; background:var(--primary-background-color);
+  color:var(--primary-text-color); font-family:var(--ha-font-family-body, Roboto, sans-serif); }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+header { position:sticky; top:0; z-index:2; background:var(--app-header-background-color, var(--primary-color));
+  color:var(--app-header-text-color, #fff); }
+.bar { display:flex; align-items:center; gap:8px; min-height:56px; padding:0 12px; }
+.bar h1 { font-size:20px; font-weight:500; margin:0; flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.icon { display:inline-flex; align-items:center; justify-content:center; background:none; border:0; color:inherit;
+  cursor:pointer; min-width:40px; min-height:40px; border-radius:20px; }
+select, input, textarea { font:inherit; color:var(--primary-text-color); background:var(--card-background-color);
+  border:1px solid var(--divider-color); border-radius:8px; padding:8px 10px; min-height:40px; max-width:100%; }
+nav { display:flex; overflow-x:auto; scrollbar-width:none; }
+nav button { flex:1 0 auto; background:none; border:0; border-bottom:3px solid transparent; color:inherit; opacity:.75;
+  padding:10px 14px; min-height:44px; font:inherit; cursor:pointer; display:flex; gap:6px; align-items:center; justify-content:center; }
+nav button[aria-selected="true"] { opacity:1; border-bottom-color:currentColor; }
+main { padding:12px; max-width:1000px; margin:0 auto; padding-bottom:calc(32px + env(safe-area-inset-bottom)); }
+h2 { font-size:16px; font-weight:500; margin:20px 4px 8px; }
+.tiles { display:grid; gap:8px; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); }
+.card { background:var(--card-background-color); border-radius:var(--ha-card-border-radius, 12px);
+  border:1px solid var(--divider-color); padding:14px; min-width:0; }
+button.card { font:inherit; color:inherit; text-align:left; cursor:pointer; }
+.label, .sub { color:var(--secondary-text-color); font-size:13px; }
+.big { font-size:22px; margin-top:4px; overflow-wrap:anywhere; }
+.list { padding:0; overflow:hidden; }
+.row { display:flex; align-items:center; border-top:1px solid var(--divider-color); }
+.row:first-child { border-top:0; }
+.item { display:flex; gap:12px; align-items:center; flex:1; min-width:0; min-height:56px; padding:8px 14px;
+  font:inherit; color:inherit; background:none; border:0; text-align:left; }
+button.item { cursor:pointer; }
+button.item:hover { background:var(--secondary-background-color); }
+.grow { flex:1; min-width:0; overflow-wrap:anywhere; }
+.amount { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.thumb { width:40px; height:40px; border-radius:8px; object-fit:cover; background:var(--secondary-background-color); flex:none; }
+.toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
+.toolbar input[type=search] { flex:1; min-width:160px; }
+.act { font:inherit; cursor:pointer; min-height:40px; padding:6px 16px; border-radius:20px; white-space:nowrap;
+  border:1px solid var(--divider-color); background:none; color:var(--primary-color); }
+.act.solid { background:var(--primary-color); color:var(--text-primary-color, #fff); border-color:transparent; }
+.act:disabled { opacity:.45; cursor:default; }
+.row > .act { margin-right:8px; }
+.actions { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; padding:0 8px 8px; }
+.empty { color:var(--secondary-text-color); text-align:center; padding:24px; }
+.banner { border-left:4px solid var(--error-color, #db4437); margin-bottom:8px; overflow-wrap:anywhere; }
+dialog { border:0; border-radius:16px; padding:20px; width:min(520px, calc(100vw - 24px)); max-height:85vh;
+  overflow-y:auto; background:var(--card-background-color); color:var(--primary-text-color); }
+dialog::backdrop { background:rgba(0,0,0,.5); }
+dialog h3 { margin:0 0 10px; font-size:18px; overflow-wrap:anywhere; }
+dialog label { display:block; margin:10px 0; font-size:13px; color:var(--secondary-text-color); }
+dialog label > input:not([type=checkbox]), dialog label > select, dialog label > textarea {
+  display:block; width:100%; margin-top:4px; font-size:15px; }
+dialog label.check { display:flex; gap:10px; align-items:center; min-height:40px; font-size:15px; color:var(--primary-text-color); }
+dialog label.check input { width:20px; min-height:20px; }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+.photos { display:flex; gap:8px; overflow-x:auto; }
+.photos img { height:110px; border-radius:8px; }
+.buttons { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-top:16px; }
+.toast { position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); margin:auto;
+  max-width:520px; background:var(--primary-text-color); color:var(--primary-background-color);
+  border-radius:8px; padding:12px 16px; z-index:3; }
+@media (max-width: 700px) {
+  nav { position:fixed; left:0; right:0; bottom:0; z-index:2; padding-bottom:env(safe-area-inset-bottom);
+    background:var(--app-header-background-color, var(--primary-color)); }
+  nav button { flex:1 1 0; flex-direction:column; gap:2px; padding:6px 2px; font-size:12px; min-height:56px;
+    border-bottom:0; border-top:3px solid transparent; }
+  nav button[aria-selected="true"] { border-top-color:currentColor; }
+  main { padding-bottom:calc(88px + env(safe-area-inset-bottom)); }
+  .two { grid-template-columns:1fr; }
+  .device { flex-wrap:wrap; }
+  .device .item { flex-basis:100%; }
+  .device .act { margin:0 0 8px 14px; }
+  .toast { bottom:calc(72px + env(safe-area-inset-bottom)); }
+}
+`;
+
+class HomeboxPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._instances = null;
+    this._selected = localStorage.getItem("homebox.entry");
+    this._view = { tab: "overview" };
+    this._depth = 0;
+    this._filter = { search: "", location: "", tag: "" };
+    this._limit = PAGE;
+    this._devices = null;
+    this._showIgnored = false;
+    this._photos = new Map(); // url -> object URL promise
+    this._active = Date.now();
+    this._dirty = false;
+    this._onPop = () => this._popped();
+    this._onActivity = () => this._touch();
+    this._onVisible = () => document.visibilityState === "visible" && this._checkIdle();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._menu) this._menu.hass = hass;
+    if (hass.connection !== this._connection) this._subscribe();
+  }
+
+  set narrow(narrow) {
+    this._narrow = narrow;
+    if (this._menu) this._menu.narrow = narrow;
+  }
+
+  connectedCallback() {
+    this._build();
+    this._subscribe();
+    this._path = location.pathname.split("/")[1];
+    window.addEventListener("popstate", this._onPop);
+    document.addEventListener("visibilitychange", this._onVisible);
+    this._timer = setInterval(() => this._checkIdle(), 10000);
+  }
+
+  disconnectedCallback() {
+    this._unsub?.();
+    this._unsub = this._connection = null;
+    clearInterval(this._timer);
+    clearTimeout(this._toastTimer);
+    window.removeEventListener("popstate", this._onPop);
+    document.removeEventListener("visibilitychange", this._onVisible);
+    this._dialog?.open && this._dialog.close();
+  }
+
+  // ------------------------------------------------------------------ data
+
+  async _subscribe() {
+    if (!this._hass || !this.isConnected || this._connection === this._hass.connection) return;
+    this._unsub?.();
+    const connection = (this._connection = this._hass.connection);
+    try {
+      const unsub = await connection.subscribeMessage(
+        (message) => {
+          this._instances = message.instances;
+          this._render();
+        },
+        { type: "homebox_ha/subscribe" }
+      );
+      if (this._connection === connection) this._unsub = unsub;
+      else unsub();
+    } catch (err) {
+      this._connection = null;
+      this._toast(`Couldn't load Homebox: ${err?.message || err}`);
+    }
+  }
+
+  get _data() {
+    const all = this._instances || [];
+    return all.find((i) => i.entry_id === this._selected) || all[0];
+  }
+
+  _call(type, extra = {}) {
+    return this._hass.callWS({ type: `homebox_ha/${type}`, entry_id: this._data.entry_id, ...extra });
+  }
+
+  // Run a command, saying what went wrong if it fails
+  async _do(type, extra, done) {
+    try {
+      const result = await this._call(type, extra);
+      if (done) this._toast(done);
+      if (this._view.tab === "devices") await this._loadDevices();
+      return result ?? true;
+    } catch (err) {
+      this._toast(err?.message || String(err));
+      return false;
+    }
+  }
+
+  async _loadDevices() {
+    try {
+      this._devices = await this._call("devices");
+    } catch (err) {
+      this._toast(err?.message || String(err));
+    }
+    this._render();
+  }
+
+  _money(value) {
+    const currency = this._data.currency;
+    try {
+      return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(value);
+    } catch {
+      return `${value.toFixed(2)} ${currency}`;
+    }
+  }
+
+  _locationName(id) {
+    return this._data.locations.find((l) => l.id === id)?.path || "No location";
+  }
+
+  _photo(itemId, attachmentId) {
+    const url = `/api/homebox_ha/${this._data.entry_id}/photo/${itemId}/${attachmentId}`;
+    if (!this._photos.has(url)) {
+      this._photos.set(
+        url,
+        this._hass.fetchWithAuth(url).then(async (r) => (r.ok ? URL.createObjectURL(await r.blob()) : ""))
+      );
+    }
+    return this._photos.get(url);
+  }
+
+  _fillPhotos(root) {
+    root.querySelectorAll("img[data-photo]").forEach(async (img) => {
+      const [item, attachment] = img.dataset.photo.split("/");
+      const src = await this._photo(item, attachment);
+      if (src) img.src = src;
+    });
+  }
+
+  // ------------------------------------------------------------ navigation
+
+  _go(view, push = true) {
+    if (push) {
+      this._depth += 1;
+      history.pushState({ ...history.state, [STATE_KEY]: { view, depth: this._depth } }, "");
+    }
+    this._view = view;
+    this._limit = PAGE;
+    this.scrollTop = 0;
+    if (view.tab === "devices") this._loadDevices();
+    this._render();
+  }
+
+  _back() {
+    if (this._depth > 0) history.back();
+    else this._go({ tab: "overview" }, false);
+  }
+
+  _popped() {
+    if (location.pathname.split("/")[1] !== this._path) return;
+    if (this._dialog.open) this._dialog.close();
+    const state = history.state?.[STATE_KEY];
+    this._depth = state?.depth || 0;
+    this._go(state?.view || { tab: "overview" }, false);
+  }
+
+  _touch() {
+    this._active = Date.now();
+  }
+
+  // Idle panels return to Overview, but never over unsaved input
+  _checkIdle() {
+    if (Date.now() - this._active < IDLE || this._dirty) return;
+    if (this._dialog.open) this._dialog.close();
+    if (this._view.tab === "overview") return;
+    this._filter = { search: "", location: "", tag: "" };
+    this._go({ tab: "overview" });
+  }
+
+  // ------------------------------------------------------------- rendering
+
+  _build() {
+    if (this._main) return;
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style>
+      <header><div class="bar">
+        <ha-menu-button></ha-menu-button>
+        <button class="icon" data-action="back" aria-label="Back" hidden><ha-icon icon="mdi:arrow-left"></ha-icon></button>
+        <h1>Homebox</h1>
+        <select aria-label="Collection" hidden></select>
+        <button class="icon" data-action="refresh" aria-label="Refresh"><ha-icon icon="mdi:refresh"></ha-icon></button>
+        <a class="icon open" target="_blank" rel="noreferrer" aria-label="Open Homebox"><ha-icon icon="mdi:open-in-new"></ha-icon></a>
+      </div><nav role="tablist">${TABS.map(
+        ([id, label, icon]) =>
+          `<button role="tab" data-action="tab" data-tab="${id}"><ha-icon icon="${icon}"></ha-icon><span>${label}</span></button>`
+      ).join("")}</nav></header>
+      <main></main><dialog></dialog><div class="toast" role="status" hidden></div>`;
+    const $ = (s) => this.shadowRoot.querySelector(s);
+    this._main = $("main");
+    this._dialog = $("dialog");
+    this._menu = $("ha-menu-button");
+    this._menu.hass = this._hass;
+    this._menu.narrow = this._narrow;
+
+    this.shadowRoot.addEventListener("pointerdown", this._onActivity, true);
+    this.shadowRoot.addEventListener("keydown", this._onActivity, true);
+    this.addEventListener("scroll", this._onActivity);
+    this.shadowRoot.addEventListener("click", (e) => {
+      const el = e.target.closest("[data-action]");
+      if (el) this._action(el.dataset.action, el.dataset);
+    });
+    $("header select").addEventListener("change", (e) => {
+      this._selected = e.target.value;
+      localStorage.setItem("homebox.entry", this._selected);
+      this._devices = null;
+      this._go({ tab: "overview" }, false);
+    });
+    this._main.addEventListener("input", (e) => {
+      const key = e.target.dataset.filter;
+      if (!key) return;
+      this._filter[key] = e.target.value;
+      this._limit = PAGE;
+      this._renderResults();
+    });
+    this._dialog.addEventListener("input", () => (this._dirty = true));
+    this._dialog.addEventListener("close", () => (this._dirty = false));
+  }
+
+  _render() {
+    if (!this._main) return;
+    const $ = (s) => this.shadowRoot.querySelector(s);
+    const data = this._data;
+    const { tab } = this._view;
+    $('[data-action="back"]').hidden = tab === "overview";
+    this.shadowRoot.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+    const select = $("header select");
+    select.hidden = (this._instances || []).length < 2;
+    select.innerHTML = (this._instances || [])
+      .map((i) => `<option value="${esc(i.entry_id)}" ${i === data ? "selected" : ""}>${esc(i.title)}</option>`)
+      .join("");
+    if (!data) {
+      this._main.innerHTML = `<div class="empty">${this._instances ? "No Homebox is loaded." : "Loading…"}</div>`;
+      return;
+    }
+    $("h1").textContent = data.title;
+    $("a.open").href = /^https?:/i.test(data.url) ? data.url : "#";
+    // Don't pull the search box out from under someone typing in it
+    const typing = tab === "items" && this.shadowRoot.activeElement?.dataset?.filter === "search";
+    if (typing) return this._renderResults();
+    const error = data.error ? `<div class="card banner">${esc(data.error)}</div>` : "";
+    this._main.innerHTML = error + this[`_tab_${tab}`](data);
+    if (tab === "items") this._renderResults();
+    else this._fillPhotos(this._main);
+  }
+
+  _itemRow(item, extra = "") {
+    const thumb = item.thumbnail
+      ? `<img class="thumb" alt="" data-photo="${esc(item.id)}/${esc(item.thumbnail)}">`
+      : `<span class="thumb"></span>`;
+    return `<div class="row"><button class="item" data-action="item" data-id="${esc(item.id)}">${thumb}
+      <span class="grow">${esc(item.name)}<div class="sub">${esc(extra || this._locationName(item.location_id))}</div></span>
+      <span class="amount">${item.price ? this._money(item.price * item.quantity) : ""}</span></button></div>`;
+  }
+
+  _list(rows, empty) {
+    return rows.length ? `<div class="card list">${rows.join("")}</div>` : `<div class="card empty">${empty}</div>`;
+  }
+
+  _tab_overview(data) {
+    const value = (items) => items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+    const tile = (label, big, tab) =>
+      `<button class="card" data-action="tab" data-tab="${tab}"><div class="label">${label}</div><div class="big">${big}</div></button>`;
+    const byId = new Map(data.items.map((i) => [i.id, i]));
+    const recent = [...data.items].sort((a, b) => String(b.updated).localeCompare(a.updated)).slice(0, 8);
+    const due = data.maintenance.filter((m) => data.due.includes(m.id));
+    return `<div class="tiles">
+      ${tile("Items", data.items.length, "items")}
+      ${tile("Total value", this._money(value(data.items)), "items")}
+      ${tile("Insured value", this._money(value(data.items.filter((i) => i.insured))), "items")}
+      ${tile("Locations", data.locations.length, "places")}
+      ${tile("Maintenance due", due.length, "upkeep")}
+      ${tile("Warranties ending", data.expiring.length, "upkeep")}
+    </div>
+    ${due.length ? `<h2>Due now</h2>${this._list(due.map((m) => this._maintenanceRow(data, m)), "")}` : ""}
+    ${data.expiring.length ? `<h2>Warranties ending soon</h2>${this._list(data.expiring.map((id) => byId.get(id)).map((i) => this._itemRow(i, `Ends ${day(i.warranty)}`)), "")}` : ""}
+    <h2>Recently changed</h2>${this._list(recent.map((i) => this._itemRow(i)), "Nothing here yet.")}`;
+  }
+
+  _options(list, selected, any, label = "name") {
+    return (
+      (any === null ? "" : `<option value="">${any}</option>`) +
+      list.map((o) => `<option value="${esc(o.id)}" ${o.id === selected ? "selected" : ""}>${esc(o[label])}</option>`).join("")
+    );
+  }
+
+  _tab_items(data) {
+    return `<div class="toolbar">
+      <input type="search" data-filter="search" placeholder="Search name, maker, model, serial" value="${esc(this._filter.search)}">
+      <select data-filter="location" aria-label="Location">${this._options(data.locations, this._filter.location, "All locations", "path")}</select>
+      <select data-filter="tag" aria-label="Tag">${this._options(data.tags, this._filter.tag, "All tags")}</select>
+      ${data.allow_edits ? `<button class="act solid" data-action="add">Add item</button>` : ""}
+    </div><div class="results"></div>`;
+  }
+
+  // Items in a location include those in the places inside it
+  _within(data, id) {
+    const ids = new Set([id]);
+    data.locations.forEach((l) => ids.has(l.parent) && ids.add(l.id)); // parents come first
+    return ids;
+  }
+
+  _renderResults() {
+    const data = this._data;
+    const box = this._main.querySelector(".results");
+    if (!box) return;
+    const { search, location: place, tag } = this._filter;
+    const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+    const places = place && this._within(data, place);
+    const items = data.items
+      .filter((i) => !places || places.has(i.location_id))
+      .filter((i) => !tag || i.tag_ids.includes(tag))
+      .filter((i) => {
+        const text = `${i.name} ${i.manufacturer} ${i.model} ${i.serial}`.toLowerCase();
+        return words.every((w) => text.includes(w));
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    box.innerHTML =
+      this._list(items.slice(0, this._limit).map((i) => this._itemRow(i)), "No items match.") +
+      (items.length > this._limit ? `<p class="empty"><button class="act" data-action="more">Show more</button></p>` : "");
+    this._fillPhotos(box);
+  }
+
+  _tab_places(data) {
+    const rows = data.locations.map((l) => {
+      const ids = this._within(data, l.id);
+      const items = data.items.filter((i) => ids.has(i.location_id));
+      const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+      const indent = l.path.split(" / ").length - 1;
+      return `<div class="row"><button class="item" data-action="place" data-id="${esc(l.id)}">
+        <span class="grow" style="padding-left:${indent * 18}px">${esc(l.name)}<div class="sub">${items.length} item${items.length === 1 ? "" : "s"}</div></span>
+        <span class="amount">${total ? this._money(total) : ""}</span></button></div>`;
+    });
+    return this._list(rows, "No locations yet.");
+  }
+
+  _maintenanceRow(data, m) {
+    const when = m.completed ? `Done ${day(m.completed)}` : `Due ${day(m.scheduled)}`;
+    const done = !m.completed && data.allow_edits ? `<button class="act" data-action="complete" data-id="${esc(m.id)}">Done</button>` : "";
+    return `<div class="row"><button class="item" data-action="item" data-id="${esc(m.item_id)}">
+      <span class="grow">${esc(m.name)}<div class="sub">${esc(m.item)} · ${when}</div></span></button>${done}</div>`;
+  }
+
+  _tab_upkeep(data) {
+    const open = data.maintenance.filter((m) => !m.completed).sort((a, b) => String(a.scheduled).localeCompare(b.scheduled));
+    const done = data.maintenance.filter((m) => m.completed).sort((a, b) => b.completed.localeCompare(a.completed));
+    const warranties = data.items
+      .filter((i) => i.warranty && !i.lifetime && i.warranty >= today())
+      .sort((a, b) => a.warranty.localeCompare(b.warranty));
+    return `<h2>Scheduled</h2>${this._list(open.map((m) => this._maintenanceRow(data, m)), "Nothing scheduled. Open an item to schedule maintenance.")}
+      <h2>Warranties</h2>${this._list(warranties.map((i) => this._itemRow(i, `Ends ${day(i.warranty)}`)), "No warranty dates recorded.")}
+      <h2>Done</h2>${this._list(done.slice(0, 20).map((m) => this._maintenanceRow(data, m)), "Nothing yet.")}`;
+  }
+
+  _tab_devices(data) {
+    return this._devices ? this._devicesHtml(data, this._devices) : `<div class="empty">Loading…</div>`;
+  }
+
+  _devicesHtml(data, devices) {
+    const byId = new Map(data.items.map((i) => [i.id, i]));
+    const row = (d) => {
+      const about = [d.area || "No area", d.manufacturer, d.model].filter(Boolean).join(" · ");
+      const item = byId.get(d.item_id);
+      let buttons = "";
+      if (data.allow_edits) {
+        if (item) buttons = `<button class="act" data-action="unlink" data-item="${esc(item.id)}">Unlink</button>`;
+        else if (d.ignored) buttons = `<button class="act" data-action="ignore" data-id="${esc(d.id)}" data-ignored="">Restore</button>`;
+        else
+          buttons = `<button class="act" data-action="link" data-id="${esc(d.id)}">Link</button>
+            <button class="act" data-action="import" data-id="${esc(d.id)}">Add as item</button>
+            <button class="act" data-action="ignore" data-id="${esc(d.id)}" data-ignored="1">Ignore</button>`;
+      }
+      const note = item ? `Linked to ${item.name}` : d.matches.length ? `Looks like ${byId.get(d.matches[0])?.name}` : "";
+      return `<div class="row device"><div class="item"><span class="grow">${esc(d.name)}<div class="sub">${esc(about)}</div>
+        ${note ? `<div class="sub">${esc(note)}</div>` : ""}</span></div>${buttons}</div>`;
+    };
+    const all = devices.devices;
+    const unlinked = all.filter((d) => !d.item_id && !d.ignored);
+    const linked = all.filter((d) => d.item_id);
+    const ignored = all.filter((d) => !d.item_id && d.ignored);
+    const areas = devices.missing_areas;
+    return `${areas.length && data.allow_edits ? `<div class="card">Home Assistant areas with no Homebox location: ${esc(areas.join(", "))}
+        <div class="actions"><button class="act" data-action="areas">Choose areas to create</button></div></div>` : ""}
+      <h2>Not in Homebox (${unlinked.length})</h2>${this._list(unlinked.map(row), "Every device is linked or ignored.")}
+      <h2>Linked (${linked.length})</h2>${this._list(linked.map(row), "No devices linked yet.")}
+      ${ignored.length ? `<p class="empty"><button class="act" data-action="ignored">${this._showIgnored ? "Hide" : "Show"} ${ignored.length} ignored</button></p>` : ""}
+      ${this._showIgnored && ignored.length ? this._list(ignored.map(row), "") : ""}`;
+  }
+
+  // --------------------------------------------------------------- dialogs
+
+  _open(title, body, submit, label = "Save") {
+    const d = this._dialog;
+    d.innerHTML = `<form><h3>${esc(title)}</h3>${body}<div class="buttons">
+      <button type="button" class="act" data-action="close">${submit ? "Cancel" : "Close"}</button>
+      ${submit ? `<button class="act solid">${label}</button>` : ""}</div></form>`;
+    d.querySelector("form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!submit) return;
+      const button = e.target.querySelector(".solid");
+      button.disabled = true;
+      if (await submit(new FormData(e.target), e.target)) d.close();
+      else button.disabled = false;
+    });
+    this._dirty = false;
+    if (!d.open) d.showModal();
+  }
+
+  async _editItem(id) {
+    const data = this._data;
+    let item = null;
+    if (id) {
+      try {
+        item = await this._call("item", { item_id: id });
+      } catch (err) {
+        return this._toast(err?.message || String(err));
+      }
+    }
+    const v = item || { quantity: 1, purchasePrice: 0, tags: [] };
+    const off = data.allow_edits ? "" : "disabled";
+    const input = (name, label, type = "text", value = v[name]) =>
+      `<label>${label}<input name="${name}" type="${type}" ${type === "number" ? 'step="any" min="0"' : ""} value="${esc(value)}" ${off}></label>`;
+    const check = (name, label) =>
+      `<label class="check"><input type="checkbox" name="${name}" ${v[name] ? "checked" : ""} ${off}>${label}</label>`;
+    const tags = new Set((v.tags || []).map((t) => t.id));
+    const location = v.location?.id || (this._filter.location && !id ? this._filter.location : "");
+    const fields = (v.fields || []).filter((f) => f.name !== "Home Assistant");
+    const photos = item?.photos.length
+      ? `<div class="photos">${item.photos.map((p) => `<img alt="Photo" data-photo="${esc(item.id)}/${esc(p)}">`).join("")}</div>`
+      : "";
+    const extras = item
+      ? `${fields.map((f) => `<div class="sub">${esc(f.name)}: ${esc(f.textValue || f.numberValue || (f.booleanValue ? "Yes" : ""))}</div>`).join("")}
+         ${data.allow_edits ? `<label>Add a photo<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-item="${esc(item.id)}"></label>
+         <div class="actions"><button type="button" class="act" data-action="schedule" data-id="${esc(item.id)}">Schedule maintenance</button></div>` : ""}`
+      : "";
+    this._open(
+      id ? v.name : "New item",
+      `${photos}${input("name", "Name")}
+      <div class="two">
+        <label>Location<select name="locationId" ${off}>${this._options(data.locations, location, v.location ? null : "None", "path")}</select></label>
+        <label>Type<select name="entityTypeId" ${off}>${this._options(data.types, v.entityType?.id || data.types.find((t) => t.name === "Item")?.id, null)}</select></label>
+        ${input("quantity", "Quantity", "number")}${input("purchasePrice", "Price each", "number")}
+        ${input("purchaseDate", "Bought on", "date", realDate(v.purchaseDate))}${input("purchaseFrom", "Bought from")}
+        ${input("manufacturer", "Manufacturer")}${input("modelNumber", "Model number")}
+        ${input("serialNumber", "Serial number")}${input("warrantyExpires", "Warranty ends", "date", realDate(v.warrantyExpires))}
+      </div>
+      ${check("lifetimeWarranty", "Lifetime warranty")}${check("insured", "Insured")}
+      ${data.tags.length ? `<div class="label">Tags</div><div class="two">${data.tags.map((t) => `<label class="check"><input type="checkbox" name="tag" value="${esc(t.id)}" ${tags.has(t.id) ? "checked" : ""} ${off}>${esc(t.name)}</label>`).join("")}</div>` : ""}
+      <label>Description<textarea name="description" rows="2" ${off}>${esc(v.description)}</textarea></label>
+      <label>Notes<textarea name="notes" rows="3" ${off}>${esc(v.notes)}</textarea></label>
+      ${extras}`,
+      data.allow_edits &&
+        (async (form, element) => {
+          // Send only what was changed, so an edit made elsewhere survives
+          const changed = (el) =>
+            el.type === "checkbox" ? el.checked !== el.defaultChecked
+            : el.tagName === "SELECT" ? !el.selectedOptions[0]?.defaultSelected
+            : el.value !== el.defaultValue;
+          const changes = {};
+          for (const el of element.elements) {
+            if (!el.name || el.name === "tag" || (id && !changed(el))) continue;
+            if (el.type === "checkbox") changes[el.name] = el.checked;
+            else if (el.type === "number") changes[el.name] = Number(el.value || 0);
+            else changes[el.name] = el.value.trim();
+          }
+          const boxes = [...element.querySelectorAll('[name="tag"]')];
+          if (!id || boxes.some(changed)) changes.tagIds = form.getAll("tag");
+          if (!changes.locationId) delete changes.locationId;
+          if (!id && !changes.name) return this._toast("Give the item a name") && false;
+          if (changes.name === "") return this._toast("The name can't be empty") && false;
+          if (id && !Object.keys(changes).length) return true;
+          return id ? this._do("save_item", { item_id: id, changes }, "Saved") : this._do("create_item", { changes }, "Added");
+        })
+    );
+    this._fillPhotos(this._dialog);
+    this._dialog.querySelector('input[type="file"]')?.addEventListener("change", (e) => this._upload(e.target));
+  }
+
+  async _upload(input) {
+    const file = input.files[0];
+    if (!file) return;
+    const body = new FormData();
+    body.append("file", file);
+    const response = await this._hass.fetchWithAuth(
+      `/api/homebox_ha/${this._data.entry_id}/upload/${input.dataset.item}`,
+      { method: "POST", body }
+    );
+    if (response.ok) this._toast("Photo added");
+    else this._toast((await response.json().catch(() => ({}))).message || "Upload failed (10 MB limit)");
+    input.value = "";
+  }
+
+  _action(action, set) {
+    const data = this._data;
+    if (action === "tab") return this._go({ tab: set.tab });
+    if (action === "back") return this._back();
+    if (action === "close") return this._dialog.close();
+    if (!data) return;
+    if (action === "refresh") return this._do("refresh", {}, "Refreshed");
+    if (action === "item") return this._editItem(set.id);
+    if (action === "add") return this._editItem();
+    if (action === "more") {
+      this._limit += PAGE;
+      return this._renderResults();
+    }
+    if (action === "place") {
+      this._filter = { search: "", location: set.id, tag: "" };
+      return this._go({ tab: "items" });
+    }
+    if (action === "complete")
+      return this._open("Mark as done", `<label>Cost<input name="cost" type="number" step="any" min="0" value="0"></label>`,
+        (form) => this._do("complete_maintenance", { maintenance_id: set.id, cost: Number(form.get("cost") || 0) }, "Done"), "Mark done");
+    if (action === "schedule")
+      return this._open("Schedule maintenance",
+        `<label>Task<input name="name" required></label><label>Date<input name="date" type="date" value="${today()}" required></label>
+         <label>Notes<textarea name="description" rows="2"></textarea></label>`,
+        (form) => this._do("add_maintenance", { item_id: set.id, name: form.get("name"), date: form.get("date"), description: form.get("description") }, "Scheduled"));
+    if (action === "unlink") return this._do("link", { item_id: set.item, device_id: null }, "Unlinked");
+    if (action === "ignore") return this._do("ignore", { device_id: set.id, ignored: !!set.ignored });
+    if (action === "ignored") {
+      this._showIgnored = !this._showIgnored;
+      return this._render();
+    }
+    if (action === "link") return this._linkDialog(set.id);
+    if (action === "import") return this._importDialog(set.id);
+    if (action === "areas")
+      return this._open("Create locations",
+        this._devices.missing_areas.map((a) => `<label class="check"><input type="checkbox" name="area" value="${esc(a)}">${esc(a)}</label>`).join(""),
+        (form) => (form.getAll("area").length ? this._do("create_locations", { names: form.getAll("area") }, "Created") : true), "Create");
+  }
+
+  _linkDialog(deviceId) {
+    const device = this._devices.devices.find((d) => d.id === deviceId);
+    const free = this._data.items.filter((i) => !i.device_id).sort((a, b) => a.name.localeCompare(b.name));
+    const matches = device.matches.map((id) => free.find((i) => i.id === id)).filter(Boolean);
+    const rest = free.filter((i) => !device.matches.includes(i.id));
+    this._open(
+      `Link ${device.name}`,
+      `<label>Homebox item<select name="item" required>${matches.length ? `<optgroup label="Likely">${this._options(matches, matches[0].id, null)}</optgroup>` : `<option value="">Choose an item</option>`}
+        <optgroup label="All items">${this._options(rest, null, null)}</optgroup></select></label>
+       <p class="sub">Blank maker, model and serial fields are filled from the device. Nothing already there is changed.</p>`,
+      (form) => this._do("link", { item_id: form.get("item"), device_id: deviceId }, "Linked"),
+      "Link"
+    );
+  }
+
+  _importDialog(deviceId) {
+    const device = this._devices.devices.find((d) => d.id === deviceId);
+    const match = this._data.locations.find((l) => l.name.toLowerCase() === device.area.toLowerCase());
+    const auto = device.area ? `<option value="">${esc(device.area)}${match ? "" : " (new location)"}</option>` : "";
+    this._open(
+      `Add ${device.name}`,
+      `<label>Location<select name="location" ${device.area ? "" : "required"}>${auto || `<option value="">Choose a location</option>`}
+        ${this._options(this._data.locations, null, null, "path")}</select></label>`,
+      (form) => this._do("import", { device_id: deviceId, ...(form.get("location") && { location_id: form.get("location") }) }, "Added"),
+      "Add"
+    );
+  }
+
+  _toast(message) {
+    const toast = this.shadowRoot.querySelector(".toast");
+    if (!toast) return true;
+    // A modal dialog sits above the page, so the message has to live inside it
+    (this._dialog.open ? this._dialog : this.shadowRoot).appendChild(toast);
+    toast.textContent = message;
+    toast.hidden = false;
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => (toast.hidden = true), 4000);
+    return true;
+  }
+}
+
+
+customElements.define("homebox-ha-panel", HomeboxPanel);

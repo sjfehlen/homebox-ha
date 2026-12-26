@@ -1,0 +1,55 @@
+# Homebox-ha
+
+Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with a sidebar panel.
+
+![Overview](docs/images/overview-desktop.png)
+
+## What you get
+
+- **Panel:** overview, searchable items, places, upkeep and devices. Add and edit items, add
+  photos, schedule maintenance and mark it done.
+- **Device sync:** link Home Assistant devices to Homebox items, or add a device as a new item
+  with its maker, model, serial number and area.
+- **Sensors:** items, locations, total value, insured value, warranties ending and maintenance due.
+- **Calendar:** scheduled maintenance and warranty end dates.
+- **Actions:** `homebox_ha.create_item`, `homebox_ha.add_maintenance`, `homebox_ha.refresh`.
+
+| Phone overview | Phone devices |
+|---|---|
+| ![Overview on a phone](docs/images/overview-phone.png) | ![Devices on a phone](docs/images/devices-phone.png) |
+
+## Requirements
+
+- Homebox 0.27 or later, with `HBOX_AUTH_API_KEY_PEPPER` set (needed for API keys)
+- Home Assistant 2026.8 or later
+
+## Install
+
+1. In HACS, add `https://github.com/sjfehlen/homebox-ha` as a custom repository (Integration).
+2. Download **Homebox-ha** and restart Home Assistant.
+3. In Homebox, create an API key under your profile.
+4. In Home Assistant, go to **Settings → Devices & services → Add integration → Homebox-ha** and
+   enter your Homebox address and the key. If you have more than one collection, you choose\n   which one. Add the integration again for another.
+
+## What it changes in Homebox
+
+Nothing changes until you ask for it.
+
+- Items are **never deleted** for you. The one exception: if adding a new item fails half way,
+  the half-made item is removed.
+- Editing an item sends what you changed and keeps everything else.
+- Linking a device fills only blank maker, model and serial fields, and stores the device in a
+  custom field called `Home Assistant`.
+- Turn off **Allow changes to Homebox** in the integration's options to make it read-only.
+
+The panel is admin-only by default. If you open it to everyone, every Home Assistant user can see
+the inventory and, unless editing is off, change it.
+
+## Development
+
+Tests run against a real Homebox release binary:
+
+```bash
+pip install pytest-homeassistant-custom-component home-assistant-frontend
+HOMEBOX_BIN=/path/to/homebox pytest
+```

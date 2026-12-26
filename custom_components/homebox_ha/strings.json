@@ -1,0 +1,167 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Homebox",
+        "description": "Create an API key in Homebox under your profile. A key with no expiry date saves you from renewing it.",
+        "data": {
+          "url": "Homebox address",
+          "api_key": "API key",
+          "verify_ssl": "Verify the SSL certificate"
+        }
+      },
+      "reauth_confirm": {
+        "title": "New API key",
+        "description": "Homebox rejected the key. Enter a new one.",
+        "data": {
+          "api_key": "API key"
+        }
+      },
+      "reconfigure": {
+        "title": "Homebox server",
+        "data": {
+          "url": "Homebox address",
+          "api_key": "API key",
+          "verify_ssl": "Verify the SSL certificate"
+        }
+      },
+      "collection": {
+        "title": "Choose a collection",
+        "description": "Add the integration again to set up another one.",
+        "data": {
+          "collection": "Collection"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach Homebox.",
+      "invalid_auth": "Homebox rejected the API key.",
+      "unknown": "Homebox returned an error. Version 0.27 or later is needed.",
+      "wrong_collection": "That key cannot reach this collection."
+    },
+    "abort": {
+      "already_configured": "This collection is already set up.",
+      "reauth_successful": "Key updated.",
+      "reconfigure_successful": "Server updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "scan_interval": "Minutes between refreshes",
+          "warranty_days": "Warn this many days before a warranty ends",
+          "admin_only": "Only admins can open the panel",
+          "allow_edits": "Allow changes to Homebox"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "items": {
+        "name": "Items"
+      },
+      "locations": {
+        "name": "Locations"
+      },
+      "total_value": {
+        "name": "Total value"
+      },
+      "insured_value": {
+        "name": "Insured value"
+      },
+      "warranties_expiring": {
+        "name": "Warranties expiring"
+      },
+      "maintenance_due": {
+        "name": "Maintenance due"
+      }
+    },
+    "calendar": {
+      "upkeep": {
+        "name": "Upkeep"
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Refresh",
+      "description": "Refresh.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Homebox",
+          "description": "Homebox."
+        }
+      }
+    },
+    "create_item": {
+      "name": "Create item",
+      "description": "Create item.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Homebox",
+          "description": "Homebox."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Name."
+        },
+        "location": {
+          "name": "Location",
+          "description": "Location."
+        },
+        "description": {
+          "name": "Description",
+          "description": "Description."
+        },
+        "quantity": {
+          "name": "Quantity",
+          "description": "Quantity."
+        },
+        "price": {
+          "name": "Purchase price",
+          "description": "Purchase price."
+        },
+        "manufacturer": {
+          "name": "Manufacturer",
+          "description": "Manufacturer."
+        },
+        "model": {
+          "name": "Model number",
+          "description": "Model number."
+        },
+        "serial": {
+          "name": "Serial number",
+          "description": "Serial number."
+        }
+      }
+    },
+    "add_maintenance": {
+      "name": "Schedule maintenance",
+      "description": "Schedule maintenance.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Homebox",
+          "description": "Homebox."
+        },
+        "item": {
+          "name": "Item name or ID",
+          "description": "Item name or ID."
+        },
+        "name": {
+          "name": "Task",
+          "description": "Task."
+        },
+        "date": {
+          "name": "Date",
+          "description": "Date."
+        },
+        "description": {
+          "name": "Description",
+          "description": "Description."
+        }
+      }
+    }
+  }
+}
