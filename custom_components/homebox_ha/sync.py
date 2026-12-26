@@ -38,11 +38,15 @@ def _score(device: dr.DeviceEntry, item: dict[str, Any]) -> float:
     return score
 
 
+def _all(coordinator: HomeboxCoordinator) -> list[dict[str, Any]]:
+    return coordinator.data["items"] + coordinator.data["archived"]
+
+
 def devices(hass: HomeAssistant, coordinator: HomeboxCoordinator) -> dict[str, Any]:
     """Every physical device, what it is linked to and what it might be."""
     areas = ar.async_get(hass)
     items = coordinator.data["items"]
-    linked = {i["device_id"]: i for i in items if i["device_id"]}
+    linked = {i["device_id"]: i for i in _all(coordinator) if i["device_id"]}
     free = [i for i in items if not i["device_id"]]
     ignored = set(coordinator.config_entry.options.get(OPT_IGNORED, []))
     out = []
@@ -65,6 +69,7 @@ def devices(hass: HomeAssistant, coordinator: HomeboxCoordinator) -> dict[str, A
                 "model": device.model or "",
                 "area": area.name if area else "",
                 "item_id": item and item["id"],
+                "item_name": item and item["name"],
                 "matches": matches,
                 "ignored": device.id in ignored,
             }
@@ -130,7 +135,7 @@ async def async_link(
     if device_id:
         if any(
             i["device_id"] == device_id and i["id"] != item_id
-            for i in coordinator.data["items"]
+            for i in _all(coordinator)
         ):
             raise HomeAssistantError("That device is already linked to another item")
         changes = {
@@ -178,7 +183,7 @@ async def async_import(
 ) -> str:
     """Make a new item from a device."""
     device = _device(hass, device_id)
-    if any(i["device_id"] == device_id for i in coordinator.data["items"]):
+    if any(i["device_id"] == device_id for i in _all(coordinator)):
         raise HomeAssistantError("That device is already linked to an item")
     if not location_id:
         area = device.area_id and ar.async_get(hass).async_get_area(device.area_id)

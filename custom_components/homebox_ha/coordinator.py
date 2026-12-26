@@ -77,6 +77,7 @@ def _item(detail: dict[str, Any]) -> dict[str, Any]:
         "thumbnail": detail.get("thumbnailId") or detail.get("imageId"),
         "device_id": linked_device(detail),
         "updated": detail.get("updatedAt"),
+        "archived": detail.get("archived", False),
     }
 
 
@@ -119,7 +120,9 @@ class HomeboxCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._cache = {s["id"]: self._cache[s["id"]] for s in summaries}
             data = {
                 "currency": group.get("currency") or "USD",
-                "items": list(self._cache.values()),
+                # Archived items stay out of lists and totals but keep their links
+                "items": [i for i in self._cache.values() if not i["archived"]],
+                "archived": [i for i in self._cache.values() if i["archived"]],
                 "locations": flatten_tree(await client.tree()),
                 "tags": [
                     {"id": t["id"], "name": t["name"]} for t in await client.tags()

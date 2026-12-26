@@ -100,7 +100,11 @@ class HomeboxClient:
         page = 1
         while True:
             result = await self._request(
-                "GET", "/entities", params={"page": page, "pageSize": PAGE_SIZE}
+                "GET", "/entities", params={
+                    "page": page,
+                    "pageSize": PAGE_SIZE,
+                    "includeArchived": "true",
+                },
             )
             items.extend(result["items"])
             if not result["items"] or len(items) >= result["total"]:

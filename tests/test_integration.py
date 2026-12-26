@@ -246,6 +246,29 @@ async def test_import_action_sets_type_and_template_fields(hass, server, entry):
     assert fields == {"IP address": "", "Home Assistant": tv.id}
 
 
+async def test_archived_items_keep_their_link(hass, server, entry, ws):
+    tv = device(hass)
+    item_id = (await ws("import", device_id=tv.id))["result"]
+
+    def archive():
+        item = server.get(f"/entities/{item_id}")
+        body = {
+            **item,
+            "archived": True,
+            "parentId": item["parent"]["id"],
+            "entityTypeId": item["entityType"]["id"],
+            "tagIds": [],
+        }
+        server.api.put(f"/entities/{item_id}", json=body).raise_for_status()
+
+    await hass.async_add_executor_job(archive)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert state(hass, entry, "items").state == "0"
+    assert (await ws("devices"))["result"]["devices"][0]["item_id"] == item_id
+    assert not (await ws("import", device_id=tv.id))["success"]
+
+
 async def test_ignore(hass, server, entry, ws):
     tv = device(hass)
     await ws("ignore", device_id=tv.id, ignored=True)

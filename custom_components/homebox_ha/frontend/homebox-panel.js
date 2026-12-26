@@ -471,7 +471,7 @@ class HomeboxPanel extends HTMLElement {
     const byId = new Map(data.items.map((i) => [i.id, i]));
     const row = (d) => {
       const about = [d.area || "No area", d.manufacturer, d.model].filter(Boolean).join(" · ");
-      const item = byId.get(d.item_id);
+      const item = d.item_id && { id: d.item_id, name: d.item_name };
       let buttons = "";
       if (data.allow_edits) {
         if (item) buttons = `<button class="act" data-action="unlink" data-item="${esc(item.id)}">Unlink</button>`;
