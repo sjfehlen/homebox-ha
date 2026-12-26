@@ -14,7 +14,8 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 - **Calendar:** scheduled maintenance and warranty end dates.
 - **Actions:** `homebox_ha.create_item`, `homebox_ha.add_maintenance`,
   `homebox_ha.import_device`,
-  `homebox_ha.ignore_devices`, `homebox_ha.refresh`.
+  `homebox_ha.ignore_devices`,
+  `homebox_ha.create_tags`, `homebox_ha.refresh`.
 
 | Phone overview | Phone devices |
 |---|---|

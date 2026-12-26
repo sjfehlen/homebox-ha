@@ -225,12 +225,22 @@ async def test_import_action_sets_type_and_template_fields(hass, server, entry):
             "device_id": tv.id,
             "location": "Server Room",
             "type": "network",
+            "tags": ["Networking", "electronics"],
         },
         blocking=True,
         return_response=True,
     )
     made = await detail(hass, server, response["item_id"])
     assert made["entityType"]["name"] == "Network"
+    assert sorted(t["name"] for t in made["tags"]) == ["Electronics", "Networking"]
+    await hass.services.async_call(
+        DOMAIN,
+        "create_tags",
+        {"config_entry_id": entry.entry_id, "names": ["Camping", "camping"]},
+        blocking=True,
+    )
+    tags = await hass.async_add_executor_job(server.get, "/tags")
+    assert [t["name"] for t in tags].count("Camping") == 1
     assert made["parent"]["name"] == "Server Room"
     fields = {f["name"]: f["textValue"] for f in made["fields"]}
     assert fields == {"IP address": "", "Home Assistant": tv.id}

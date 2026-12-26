@@ -152,12 +152,29 @@ async def async_location_for(
     return (await coordinator.async_change("create_location", name))["id"]
 
 
+async def async_tags(coordinator: HomeboxCoordinator, names: list[str]) -> list[str]:
+    """The ids of these tags, making any that are missing."""
+    ids = []
+    for name in names:
+        found = next(
+            (
+                t
+                for t in coordinator.data["tags"]
+                if t["name"].casefold() == name.casefold()
+            ),
+            None,
+        )
+        ids.append((found or await coordinator.async_change("create_tag", name))["id"])
+    return ids
+
+
 async def async_import(
     hass: HomeAssistant,
     coordinator: HomeboxCoordinator,
     device_id: str,
     location_id: str | None = None,
     type_name: str | None = None,
+    tags: list[str] | None = None,
 ) -> str:
     """Make a new item from a device."""
     device = _device(hass, device_id)
@@ -187,6 +204,8 @@ async def async_import(
         if not kind:
             raise HomeAssistantError(f"Homebox has no item type called {type_name}")
         changes["entityTypeId"] = kind["id"]
+    if tags:
+        changes["tagIds"] = await async_tags(coordinator, tags)
     return await coordinator.async_change(
         "create_item", _name(device) or "Device", location_id, changes
     )

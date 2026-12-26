@@ -71,6 +71,10 @@ import_device:
     type:
       selector:
         text:
+    tags:
+      selector:
+        text:
+          multiple: true
 ignore_devices:
   fields:
     config_entry_id: *entry
@@ -83,3 +87,11 @@ ignore_devices:
       default: true
       selector:
         boolean:
+create_tags:
+  fields:
+    config_entry_id: *entry
+    names:
+      required: true
+      selector:
+        text:
+          multiple: true

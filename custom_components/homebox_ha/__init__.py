@@ -117,6 +117,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             call.data["device_id"],
             location,
             call.data.get("type"),
+            call.data.get("tags"),
         )
         return {"item_id": item_id}
 
@@ -130,6 +131,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 vol.Required("device_id"): cv.string,
                 vol.Optional("location"): cv.string,
                 vol.Optional("type"): cv.string,
+                vol.Optional("tags"): vol.All(cv.ensure_list, [cv.string]),
             }
         ),
         supports_response=SupportsResponse.OPTIONAL,
@@ -153,6 +155,17 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 vol.Required("device_id"): vol.All(cv.ensure_list, [cv.string]),
                 vol.Optional("ignored", default=True): cv.boolean,
             }
+        ),
+    )
+    async def create_tags(call: ServiceCall) -> None:
+        await sync.async_tags(coordinator_for(call), call.data["names"])
+
+    hass.services.async_register(
+        DOMAIN,
+        "create_tags",
+        create_tags,
+        vol.Schema(
+            {**ENTRY, vol.Required("names"): vol.All(cv.ensure_list, [cv.string])}
         ),
     )
     hass.services.async_register(DOMAIN, "refresh", refresh, vol.Schema(ENTRY))

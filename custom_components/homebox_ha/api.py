@@ -84,6 +84,9 @@ class HomeboxClient:
     async def tags(self) -> list[dict[str, Any]]:
         return await self._request("GET", "/tags")
 
+    async def create_tag(self, name: str) -> dict[str, Any]:
+        return await self._request("POST", "/tags", json={"name": name})
+
     async def entity_types(self) -> list[dict[str, Any]]:
         return await self._request("GET", "/entity-types")
 

@@ -182,6 +182,10 @@
         "type": {
           "name": "Type",
           "description": "Homebox item type; defaults to Item."
+        },
+        "tags": {
+          "name": "Tags",
+          "description": "Tag names; missing ones are created."
         }
       }
     },
@@ -200,6 +204,20 @@
         "ignored": {
           "name": "Ignored",
           "description": "Turn off to restore them."
+        }
+      }
+    },
+    "create_tags": {
+      "name": "Create tags",
+      "description": "Create any of these tags that are missing.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Homebox",
+          "description": "Which Homebox."
+        },
+        "names": {
+          "name": "Names",
+          "description": "Tag names."
         }
       }
     }
