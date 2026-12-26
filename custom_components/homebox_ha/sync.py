@@ -144,10 +144,6 @@ async def async_link(
             if not current.get(key)
         }
     changes["fields"] = _link_fields(current.get("fields"), device_id)
-    if device_id and (brand := _device(hass, device_id).manufacturer):
-        own = [t["id"] for t in current.get("tags") or []]
-        new = await async_tags(coordinator, [brand])
-        changes["tagIds"] = own + [t for t in new if t not in own]
     await coordinator.async_change("update_item", item_id, changes)
 
 
@@ -257,12 +253,8 @@ async def async_import(
         if not kind:
             raise HomeAssistantError(f"Homebox has no item type called {type_name}")
         changes["entityTypeId"] = kind["id"]
-    names = [*(tags or []), *([device.manufacturer] if device.manufacturer else [])]
-    if names:
-        # A tag asked for by the brand's own name is only added once
-        changes["tagIds"] = list(
-            dict.fromkeys(await async_tags(coordinator, names))
-        )
+    if tags:
+        changes["tagIds"] = await async_tags(coordinator, tags)
     return await coordinator.async_change(
         "create_item", _name(device) or "Device", location_id, changes
     )

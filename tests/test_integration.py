@@ -232,7 +232,7 @@ async def test_import_action_sets_type_and_template_fields(hass, server, entry):
     )
     made = await detail(hass, server, response["item_id"])
     assert made["entityType"]["name"] == "Network"
-    assert sorted(t["name"] for t in made["tags"]) == ["Acme", "Electronics", "Networking"]
+    assert sorted(t["name"] for t in made["tags"]) == ["Electronics", "Networking"]
     await hass.services.async_call(
         DOMAIN,
         "create_tags",
@@ -279,8 +279,6 @@ async def test_follow_renames_and_moves(hass, server, entry, ws):
     )
     registry = dr.async_get(hass)
     item_id = entry.runtime_data.data["items"][0]["id"]
-    tags = (await detail(hass, server, item_id))["tags"]
-    assert [t["name"] for t in tags] == ["Acme"]
 
     async def change(**changes):
         registry.async_update_device(tv.id, **changes)
