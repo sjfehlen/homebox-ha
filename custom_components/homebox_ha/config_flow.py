@@ -33,6 +33,8 @@ from .const import (
     OPT_WARRANTY_DAYS,
 )
 
+# Kept out of the translations, which may not contain addresses
+PLACEHOLDERS = {"example_url": "https://homebox.example.com"}
 LINK_URL = re.compile(r"https?://[^\s/]\S*", re.IGNORECASE)
 
 
@@ -104,6 +106,7 @@ class HomeboxConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_collection()
         return self.async_show_form(
             step_id="user",
+            description_placeholders=PLACEHOLDERS,
             data_schema=_schema(user_input or {}, (user_input or {}).get(OPT_LINK_URL)),
             errors=errors,
         )
@@ -157,7 +160,12 @@ class HomeboxConfigFlow(ConfigFlow, domain=DOMAIN):
                         entry, data=data, options=options
                     )
                 errors["base"] = "wrong_collection"
-        return self.async_show_form(step_id=step_id, data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=schema,
+            errors=errors,
+            description_placeholders=PLACEHOLDERS,
+        )
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
@@ -217,6 +225,7 @@ class HomeboxOptionsFlow(OptionsFlow):
 
         return self.async_show_form(
             step_id="init",
+            description_placeholders=PLACEHOLDERS,
             data_schema=vol.Schema(
                 {
                     required(OPT_SCAN_INTERVAL): vol.All(

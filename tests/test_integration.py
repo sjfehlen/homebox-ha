@@ -3,6 +3,7 @@
 import base64
 import datetime
 from datetime import date
+from pathlib import Path
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -849,3 +850,10 @@ async def test_attributes_on_the_device_page(hass, server, entry, ws):
 
     bad = await ws("save_settings", settings={"link_url": "nope"})
     assert not bad["success"]
+
+
+def test_translations_hold_no_addresses():
+    """Hassfest rejects addresses in translated text."""
+    base = Path(__file__).parents[1] / "custom_components/homebox_ha"
+    for name in ("strings.json", "translations/en.json"):
+        assert "://" not in (base / name).read_text()

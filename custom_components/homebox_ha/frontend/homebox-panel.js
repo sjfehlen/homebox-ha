@@ -302,6 +302,13 @@ class HomeboxPanel extends HTMLElement {
     return `<button type="button" class="act" data-action="open-device" data-id="${esc(id)}">Open device</button>`;
   }
 
+  // The item's own page in Homebox
+  _openInHomebox(id) {
+    const { url } = this._data;
+    if (!id || !/^https?:/i.test(url)) return "";
+    return `<a class="act" href="${esc(url)}/item/${esc(id)}" target="_blank" rel="noreferrer">Open in Homebox</a>`;
+  }
+
   _locationName(id) {
     return this._data.locations.find((l) => l.id === id)?.path || "No location";
   }
@@ -640,7 +647,7 @@ class HomeboxPanel extends HTMLElement {
             <button class="act" data-action="ignore" data-id="${esc(d.id)}" data-ignored="1">Ignore</button>`;
       }
       const note = item ? `Linked to ${item.name}` : d.matches.length ? `Looks like ${byId.get(d.matches[0])?.name}` : "";
-      buttons = this._openDevice(d.id) + buttons;
+      buttons = this._openDevice(d.id) + this._openInHomebox(item?.id) + buttons;
       return `<div class="row device"><div class="item"><span class="grow">${esc(d.name)}<div class="sub">${esc(about)}</div>
         ${note ? `<div class="sub">${esc(note)}</div>` : ""}</span></div>${buttons}</div>`;
     };
@@ -775,6 +782,7 @@ class HomeboxPanel extends HTMLElement {
       ${item.attachments?.length ? this._documents(readOnly, item) : ""}${this._itemMaintenance(readOnly, item)}
       <div class="actions">
         ${this._openDevice(item.device_id)}
+        ${this._openInHomebox(item.id)}
         ${data.allow_edits ? `<button type="button" class="act solid" data-action="edit-item" data-id="${esc(item.id)}">Edit</button>` : ""}
         <button type="button" class="act" data-action="qr" data-id="${esc(item.id)}">QR label</button></div>`
     );
@@ -817,6 +825,7 @@ class HomeboxPanel extends HTMLElement {
       ? `<div class="actions">
           ${data.allow_edits ? `<button type="button" class="act danger" data-action="delete-item" data-id="${esc(item.id)}">Delete item</button>` : ""}
           ${this._openDevice(item.device_id)}
+          ${this._openInHomebox(item.id)}
           <button type="button" class="act" data-action="qr" data-id="${esc(item.id)}">QR label</button>
           ${data.allow_edits ? `<button type="button" class="act" data-action="schedule" data-id="${esc(item.id)}">Schedule maintenance</button>` : ""}</div>`
       : "";

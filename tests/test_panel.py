@@ -588,3 +588,13 @@ def test_open_device(open_panel):
     page = open_panel(admin=False)
     open_item(page, "Cordless drill")
     assert page.get_by_role("button", name="Open device").count() == 0
+
+
+def test_open_in_homebox(open_panel):
+    page = open_panel(mode="find", admin=False)
+    open_item(page, "Charger")
+    link = page.get_by_role("link", name="Open in Homebox")
+    assert link.get_attribute("href") == (
+        "https://homebox.example.com/item/44444444-4444-4444-8444-444444444444"
+    )
+    assert link.get_attribute("target") == "_blank"

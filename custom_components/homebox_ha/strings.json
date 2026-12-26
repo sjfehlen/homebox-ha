@@ -11,7 +11,7 @@
           "link_url": "Address for links and QR labels"
         },
         "data_description": {
-          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example https://homebox.example.com. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
+          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example {example_url}. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
         }
       },
       "reauth_confirm": {
@@ -30,7 +30,7 @@
           "link_url": "Address for links and QR labels"
         },
         "data_description": {
-          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example https://homebox.example.com. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
+          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example {example_url}. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
         }
       },
       "collection": {
@@ -46,7 +46,7 @@
       "invalid_auth": "Homebox rejected the API key.",
       "unknown": "Homebox returned an error. Version 0.27 or later is needed.",
       "wrong_collection": "That key cannot reach this collection.",
-      "invalid_url": "Enter a full address starting with http:// or https://."
+      "invalid_url": "Enter a full address starting with http or https."
     },
     "abort": {
       "already_configured": "This collection is already set up.",
@@ -66,12 +66,12 @@
           "link_url": "Address for links and QR labels"
         },
         "data_description": {
-          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example https://homebox.example.com. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
+          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example {example_url}. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
         }
       }
     },
     "error": {
-      "invalid_url": "Enter a full address starting with http:// or https://."
+      "invalid_url": "Enter a full address starting with http or https."
     }
   },
   "entity": {
