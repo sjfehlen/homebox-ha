@@ -2,6 +2,7 @@
 
 import base64
 import datetime
+from datetime import date
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -13,6 +14,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.homebox_ha.const import DOMAIN
+from custom_components.homebox_ha.repeat import next_date
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -490,3 +492,53 @@ async def test_documents_fields_and_deleting(hass, server, entry, ws, hass_clien
 
     assert (await ws("delete_item", item_id=item_id))["success"]
     assert entry.runtime_data.data["items"] == []
+
+
+async def test_repeating_maintenance(hass, server, entry, ws):
+    tv = device(hass)
+    await ws("import", device_id=tv.id)
+    item_id = entry.runtime_data.data["items"][0]["id"]
+    coordinator = entry.runtime_data
+    for name, note in (("Filter", "Repeats every 2 months."), ("Once", "Do once.")):
+        await coordinator.async_change(
+            "add_maintenance",
+            item_id,
+            {"name": name, "description": note, "scheduledDate": "2030-12-31"},
+        )
+
+    def named(name, done):
+        return [
+            m
+            for m in coordinator.data["maintenance"]
+            if m["name"] == name and bool(m["completed"]) is done
+        ]
+
+    for name in ("Filter", "Once"):
+        [due] = named(name, False)
+        assert (await ws("complete_maintenance", maintenance_id=due["id"]))["success"]
+    [done] = named("Filter", True)
+    [following] = named("Filter", False)
+    assert following["scheduled"] == str(
+        next_date("Repeats every 2 months", date.fromisoformat(done["completed"]))
+    )
+    assert not named("Once", False)
+
+    # Deleting the next one stops it, and history never brings it back
+    await ws("delete_maintenance", maintenance_id=following["id"])
+    await coordinator.async_refresh()
+    assert not named("Filter", False)
+
+
+@pytest.mark.parametrize(
+    ("note", "done", "expected"),
+    [
+        ("Repeats every month: add more.", date(2027, 1, 31), date(2027, 2, 28)),
+        ("repeats every 2 weeks", date(2027, 1, 1), date(2027, 1, 15)),
+        ("Repeats every 3 years.", date(2028, 2, 29), date(2031, 2, 28)),
+        ("Repeats every day", date(2027, 12, 31), date(2028, 1, 1)),
+        ("Repeats every 0 days", date(2027, 1, 1), None),
+        ("Monthly.", date(2027, 1, 1), None),
+    ],
+)
+def test_next_date(note, done, expected):
+    assert next_date(note, done) == expected

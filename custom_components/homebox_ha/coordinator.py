@@ -10,6 +10,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -19,9 +20,11 @@ from .const import (
     DOMAIN,
     LINK_FIELD,
     MAINTENANCE_SOON_DAYS,
+    OPT_ALLOW_EDITS,
     OPT_SCAN_INTERVAL,
     OPT_WARRANTY_DAYS,
 )
+from .repeat import next_date
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +58,26 @@ def linked_device(detail: dict[str, Any]) -> str | None:
         if field["name"] == LINK_FIELD and field.get("textValue"):
             return field["textValue"]
     return None
+
+
+def repeat_store(hass: HomeAssistant, entry: ConfigEntry) -> Store:
+    """The repeating entries still to be done, kept over restarts."""
+    return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.repeat")
+
+
+def _entry(m: dict[str, Any]) -> dict[str, Any]:
+    scheduled = parse_date(m.get("scheduledDate"))
+    completed = parse_date(m.get("completedDate"))
+    return {
+        "id": m["id"],
+        "item_id": m.get("itemID"),
+        "item": m.get("itemName", ""),
+        "name": m["name"],
+        "description": m.get("description", ""),
+        "cost": float(m.get("cost") or 0),
+        "scheduled": scheduled and scheduled.isoformat(),
+        "completed": completed and completed.isoformat(),
+    }
 
 
 def _item(detail: dict[str, Any]) -> dict[str, Any]:
@@ -97,6 +120,8 @@ class HomeboxCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.client = client
         self.follow_lock = asyncio.Lock()
+        self._repeat_lock = asyncio.Lock()
+        self._repeat_store = repeat_store(hass, entry)
         # Item details by id, fetched again only when Homebox says they changed
         self._cache: dict[str, dict[str, Any]] = {}
 
@@ -147,27 +172,59 @@ class HomeboxCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     for t in await client.entity_types()
                     if not t["isLocation"]
                 ],
-                "maintenance": [
-                    {
-                        "id": m["id"],
-                        "item_id": m.get("itemID"),
-                        "item": m.get("itemName", ""),
-                        "name": m["name"],
-                        "description": m.get("description", ""),
-                        "cost": float(m.get("cost") or 0),
-                        "scheduled": (d := parse_date(m.get("scheduledDate")))
-                        and d.isoformat(),
-                        "completed": (c := parse_date(m.get("completedDate")))
-                        and c.isoformat(),
-                    }
-                    for m in await client.maintenance()
-                ],
+                "maintenance": await self._maintenance(),
             }
         except InvalidAuth as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except HomeboxError as err:
             raise UpdateFailed(str(err)) from err
         return data
+
+    async def _maintenance(self) -> list[dict[str, Any]]:
+        async with self._repeat_lock:
+            entries = [_entry(m) for m in await self.client.maintenance()]
+            if not self.option(OPT_ALLOW_EDITS):
+                return entries
+            waiting = set(await self._repeat_store.async_load() or [])
+            # Only an entry seen unfinished repeats, so old history and
+            # deleted entries never come back
+            due = [e for e in entries if e["id"] in waiting and e["completed"]]
+            open_names = {
+                (e["item_id"], e["name"]) for e in entries if not e["completed"]
+            }
+            keep, added = set(), False
+            for entry in due:
+                when = next_date(
+                    entry["description"], date.fromisoformat(entry["completed"])
+                )
+                if not when or (entry["item_id"], entry["name"]) in open_names:
+                    continue
+                try:
+                    await self.client.add_maintenance(
+                        entry["item_id"],
+                        {
+                            "name": entry["name"],
+                            "description": entry["description"],
+                            "scheduledDate": when.isoformat(),
+                            "completedDate": "",
+                            "cost": "0",
+                        },
+                    )
+                    added = True
+                except HomeboxError as err:
+                    _LOGGER.warning("Could not repeat %s: %s", entry["name"], err)
+                    keep.add(entry["id"])
+            if added:
+                entries = [_entry(m) for m in await self.client.maintenance()]
+            keep |= {
+                e["id"]
+                for e in entries
+                if not e["completed"]
+                and next_date(e["description"], dt_util.now().date())
+            }
+            if keep != waiting:
+                await self._repeat_store.async_save(sorted(keep))
+            return entries
 
     async def _locations(self) -> list[dict[str, Any]]:
         types = {

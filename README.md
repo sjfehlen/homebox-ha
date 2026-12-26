@@ -48,6 +48,10 @@ Nothing changes until you ask for it.
 - Editing an item sends what you changed and keeps everything else.
 - Linking a device fills only blank maker, model and serial fields, and stores the device in a
   custom field called `Home Assistant`.
+- **Repeating maintenance:** put `Repeats every 2 months` (or days, weeks, years) in an entry's
+  description. When you complete it, here or in Homebox, the next one is scheduled that long
+  after the completion date. Delete the scheduled entry to stop. Completions are noticed on the
+  next refresh, and nothing is added while editing is turned off.
 - **Update linked items when a device is renamed or moved** is an option, off by default. With it
   on, renaming a linked device renames its item, and changing its area moves the item to the
   location of that name, creating it if needed. It acts on changes made from then on, and Home
