@@ -1,6 +1,6 @@
 // Homebox panel for Home Assistant. Lists come from the homebox_ha/subscribe
 // feed; one item's details and the device list are fetched when opened.
-// No external imports.
+// No external imports; scanner.js is fetched when first needed.
 
 const TABS = [
   ["overview", "Overview", "mdi:view-dashboard"],
@@ -89,6 +89,10 @@ dialog label.check input { width:20px; min-height:20px; }
 .fields { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:6px 0; }
 a.act { display:inline-flex; align-items:center; text-decoration:none; color:var(--primary-color); border:1px solid var(--divider-color); margin-right:8px; }
 .danger { color:var(--error-color, #db4437); margin-right:auto; }
+video.camera { display:block; width:100%; max-height:45vh; background:#000; border-radius:8px; object-fit:cover; }
+.scan-row { display:flex; gap:8px; align-items:flex-end; }
+.scan-row label { flex:1; min-width:0; }
+.scan-row .act { margin-bottom:10px; }
 .qr { display:block; width:220px; max-width:100%; margin:0 auto; background:#fff; }
 .dialog-list { border:1px solid var(--divider-color); border-radius:8px; margin:6px 0; }
 .dialog-list .item { min-height:44px; padding:6px 10px; }
@@ -154,6 +158,8 @@ class HomeboxPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._stopCamera();
+    if (this._external?.__homeboxScan) this._external.__homeboxScan.on = null;
     this._unsub?.();
     this._unsub = this._connection = null;
     clearInterval(this._timer);
@@ -301,6 +307,7 @@ class HomeboxPanel extends HTMLElement {
         <button class="icon" data-action="back" aria-label="Back" hidden><ha-icon icon="mdi:arrow-left"></ha-icon></button>
         <h1>Homebox</h1>
         <select aria-label="Collection" hidden></select>
+        <button class="icon" data-action="scan" aria-label="Scan a code"><ha-icon icon="mdi:barcode-scan"></ha-icon></button>
         <button class="icon" data-action="refresh" aria-label="Refresh"><ha-icon icon="mdi:refresh"></ha-icon></button>
         <a class="icon open" target="_blank" rel="noreferrer" aria-label="Open Homebox"><ha-icon icon="mdi:open-in-new"></ha-icon></a>
       </div><nav role="tablist">${TABS.map(
@@ -337,8 +344,12 @@ class HomeboxPanel extends HTMLElement {
       this._renderResults();
     });
     // Picking a file uploads it straight away, so it leaves nothing unsaved
-    this._dialog.addEventListener("input", (e) => !e.target.matches('input[type="file"], .kind') && (this._dirty = true));
-    this._dialog.addEventListener("close", () => (this._dirty = false));
+    this._dialog.addEventListener("input", (e) => !e.target.matches('input[type="file"], .kind, .scan-code') && (this._dirty = true));
+    this._dialog.addEventListener("close", () => {
+      if (this._dialog.open) return; // already showing something else
+      this._dirty = false;
+      this._stopCamera();
+    });
   }
 
   _render() {
@@ -519,6 +530,7 @@ class HomeboxPanel extends HTMLElement {
 
   _open(title, body, submit, label = "Save") {
     const d = this._dialog;
+    this._stopCamera();
     d.innerHTML = `<form><h3>${esc(title)}</h3>${body}<div class="buttons">
       <button type="button" class="act" data-action="close">${submit ? "Cancel" : "Close"}</button>
       ${submit ? `<button class="act solid">${label}</button>` : ""}</div></form>`;
@@ -536,7 +548,8 @@ class HomeboxPanel extends HTMLElement {
     if (!d.open) d.showModal();
   }
 
-  async _editItem(id) {
+  // A barcode given to a new item is kept in a custom field
+  async _editItem(id, barcode) {
     const data = this._data;
     let item = null;
     if (id) {
@@ -629,6 +642,12 @@ class HomeboxPanel extends HTMLElement {
     );
     this._fillPhotos(this._dialog);
     this._item = item;
+    if (barcode) {
+      this._action("add-field", {});
+      const [name, value] = this._dialog.querySelector(".new-field").children;
+      name.value = "Barcode";
+      value.value = barcode;
+    }
     this._dialog.querySelector('input[type="file"]')?.addEventListener("change", (e) => this._upload(e.target));
   }
 
@@ -762,6 +781,193 @@ class HomeboxPanel extends HTMLElement {
     );
   }
 
+  // --------------------------------------------------------------- scanning
+
+  // The Companion app has its own scanner, which also works over plain http.
+  // Its answers arrive as commands, which Home Assistant's frontend handles
+  // itself, so we listen alongside that handler and leave it in charge.
+  _nativeScanner() {
+    const external = this._hass?.auth?.external;
+    if (!external?.config?.hasBarCodeScanner) return null;
+    if (!external.__homeboxScan) {
+      const previous = external._commandHandler;
+      if (!previous) return null;
+      const hook = (external.__homeboxScan = { on: null });
+      external.addCommandHandler((message) => {
+        const handled = previous(message);
+        if (String(message.command).startsWith("bar_code/")) hook.on?.(message);
+        return handled;
+      });
+    }
+    return external;
+  }
+
+  _scan() {
+    if (this._unsaved()) return;
+    const external = this._nativeScanner();
+    if (!external) return this._scanDialog();
+    this._external = external;
+    external.__homeboxScan.on = ({ command, payload }) => {
+      if (command !== "bar_code/scan_result" && command !== "bar_code/aborted") return;
+      external.__homeboxScan.on = null;
+      external.fireMessage({ type: "bar_code/close" });
+      if (command === "bar_code/scan_result") this._lookup(payload.rawValue);
+      else if (payload.reason === "alternative_options") this._scanDialog(false);
+    };
+    if (this._dialog.open) this._dialog.close();
+    external.fireMessage({
+      type: "bar_code/scan",
+      payload: {
+        title: "Scan a code",
+        description: "A Homebox label or a product barcode",
+        alternative_option_label: "Type it or use a photo",
+      },
+    });
+  }
+
+  _scanDialog(live = true) {
+    // Browsers only hand out the camera to https pages (and localhost)
+    const camera = live && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
+    this._open(
+      "Scan a code",
+      `${camera ? `<video class="camera" muted autoplay playsinline></video>` : ""}
+       <p class="sub scan-status" role="status">${camera ? "Point the camera at a QR code or barcode." : live ? "Live scanning needs https. Take a photo of the code, or type it." : "Take a photo of the code, or type it."}</p>
+       <label>Photo of the code<input class="scan-photo" type="file" accept="image/*" capture="environment"></label>
+       <div class="scan-row"><label>Or type it<input class="scan-code" name="code" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+         <button class="act solid">Find</button></div>`,
+      null
+    );
+    const dialog = this._dialog;
+    dialog.querySelector("form").addEventListener("submit", () => {
+      const code = dialog.querySelector(".scan-code").value.trim();
+      if (code) this._lookup(code);
+    });
+    dialog.querySelector(".scan-photo").addEventListener("change", (e) => this._readPhoto(e.target));
+    if (camera) this._startCamera();
+  }
+
+  _scanStatus(text) {
+    const status = this._dialog.querySelector(".scan-status");
+    if (status) status.textContent = text;
+  }
+
+  _decoder() {
+    const version = new URL(import.meta.url).search;
+    return import(`./scanner.js${version}`).then((m) => m.decoder());
+  }
+
+  async _startCamera() {
+    const video = this._dialog.querySelector("video.camera");
+    const run = this._cameraRun;
+    const stopped = () => run !== this._cameraRun;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } },
+      });
+      if (stopped()) return stream.getTracks().forEach((t) => t.stop());
+      this._stream = stream;
+      video.srcObject = stream;
+      await video.play();
+      const reader = await this._decoder();
+      let turn = false;
+      let last = null;
+      while (!stopped()) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (stopped() || !video.videoWidth) continue;
+        const found = reader.frame(video, (turn = !turn));
+        if (!found) continue;
+        // Some barcodes carry no check digit, so want to see those twice
+        if (found.weak && found.text !== last) {
+          last = found.text;
+          continue;
+        }
+        this._stopCamera();
+        return this._lookup(found.text);
+      }
+    } catch {
+      if (stopped()) return;
+      this._stopCamera();
+      video.hidden = true;
+      this._scanStatus("Couldn't use the camera. Take a photo of the code, or type it.");
+    }
+  }
+
+  _stopCamera() {
+    this._cameraRun = (this._cameraRun || 0) + 1;
+    this._stream?.getTracks().forEach((t) => t.stop());
+    this._stream = null;
+  }
+
+  async _readPhoto(input) {
+    const file = input.files[0];
+    if (!file) return;
+    this._scanStatus("Reading the photo…");
+    const url = URL.createObjectURL(file);
+    let text = null;
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      text = await (await this._decoder()).photo(image);
+    } catch (err) {
+      console.warn("Couldn't read the photo", err);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    input.value = ""; // so the same picture can be chosen again
+    // Closed or replaced while we were reading
+    if (!input.isConnected || !this._dialog.open) return;
+    if (text) return this._lookup(text);
+    this._scanStatus("No code found. Try closer, flatter and in good light, or type it.");
+  }
+
+  async _lookup(code) {
+    let result;
+    try {
+      result = await this._call("scan", { code });
+    } catch (err) {
+      return this._toast(err?.message || String(err));
+    }
+    this._stopCamera();
+    const { matches } = result;
+    if (matches.length === 1) return this._showMatch(matches[0]);
+    if (matches.length) {
+      const items = [...this._data.items, ...this._data.archived];
+      const rows = matches.map((m) => {
+        const item = items.find((i) => i.id === m.id);
+        return `<div class="row"><button type="button" class="item" data-action="scan-open" data-id="${esc(m.id)}">
+          <span class="grow">${esc(item?.name || "Item")}<div class="sub">${esc(item ? this._locationName(item.location_id) : "")}</div></span></button></div>`;
+      });
+      return this._open(`${matches.length} items match`, `<div class="dialog-list">${rows.join("")}</div>`);
+    }
+    const add = !result.label && this._data.allow_edits;
+    this._open(
+      "Nothing found",
+      result.label
+        ? `<p>This label is for something that isn't in Homebox any more, or is in another Homebox.</p>`
+        : `<p class="grow">Nothing in ${esc(this._data.title)} matches <strong>${esc(result.code)}</strong>.</p>`,
+      add &&
+        (async () => {
+          await this._editItem(undefined, result.code);
+          return "keep";
+        }),
+      "Add a new item"
+    );
+  }
+
+  _showMatch({ kind, id, entry_id }) {
+    if (entry_id !== this._data.entry_id) {
+      this._selected = entry_id;
+      this._devices = null;
+      this._render();
+    }
+    if (kind === "item") return this._editItem(id);
+    if (this._dialog.open) this._dialog.close();
+    this._filter = { search: "", location: id, tag: "" };
+    return this._go({ tab: "items" });
+  }
+
   // --------------------------------------------------------------- QR labels
 
   _labelInfo(id) {
@@ -858,6 +1064,8 @@ class HomeboxPanel extends HTMLElement {
     if (action === "back") return this._back();
     if (action === "close") return this._dialog.close();
     if (!data) return;
+    if (action === "scan") return this._scan();
+    if (action === "scan-open") return this._showMatch({ kind: "item", id: set.id, entry_id: data.entry_id });
     if (action === "refresh") return this._do("refresh", {}, "Refreshed");
     if (action === "item") return this._editItem(set.id);
     if (action === "add") return this._editItem();

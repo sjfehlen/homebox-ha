@@ -36,7 +36,7 @@ from .const import (
     OPT_SCAN_INTERVAL,
     SIGNAL_UPDATED,
 )
-from .coordinator import HomeboxConfigEntry, HomeboxCoordinator
+from .coordinator import HomeboxConfigEntry, HomeboxCoordinator, browser_url
 
 PLATFORMS = [Platform.CALENDAR, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -293,6 +293,10 @@ async def _async_apply_options(
         minutes=coordinator.option(OPT_SCAN_INTERVAL)
     )
     await _async_register_panel(hass, entry)
+    # The device's link follows a changed address without a reload
+    registry = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        registry.async_update_device(device.id, configuration_url=browser_url(entry))
     coordinator.async_update_listeners()
 
 

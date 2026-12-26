@@ -16,11 +16,13 @@ from homeassistant.util import dt as dt_util
 
 from .api import HomeboxClient, HomeboxError, InvalidAuth
 from .const import (
+    CONF_URL,
     DEFAULTS,
     DOMAIN,
     LINK_FIELD,
     MAINTENANCE_SOON_DAYS,
     OPT_ALLOW_EDITS,
+    OPT_LINK_URL,
     OPT_SCAN_INTERVAL,
     OPT_WARRANTY_DAYS,
 )
@@ -65,6 +67,30 @@ def repeat_store(hass: HomeAssistant, entry: ConfigEntry) -> Store:
     return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.repeat")
 
 
+def browser_url(entry: ConfigEntry) -> str:
+    """The Homebox address for links people open.
+
+    API calls always use the server address; this is only for browsers.
+    """
+    url = (entry.options.get(OPT_LINK_URL) or "").strip() or entry.data[CONF_URL]
+    if "://" not in url:
+        url = f"https://{url}"
+    return url.rstrip("/")
+
+
+def _codes(detail: dict[str, Any]) -> list[str]:
+    """What the item's own custom fields say, for matching scanned codes."""
+    codes = []
+    for field in detail.get("fields") or []:
+        if field["name"] == LINK_FIELD:
+            continue
+        if field.get("type") == "text" and field.get("textValue"):
+            codes.append(field["textValue"])
+        elif field.get("type") == "number" and field.get("numberValue"):
+            codes.append(str(field["numberValue"]))
+    return codes
+
+
 def _entry(m: dict[str, Any]) -> dict[str, Any]:
     scheduled = parse_date(m.get("scheduledDate"))
     completed = parse_date(m.get("completedDate"))
@@ -96,6 +122,8 @@ def _item(detail: dict[str, Any]) -> dict[str, Any]:
         "manufacturer": detail.get("manufacturer") or "",
         "model": detail.get("modelNumber") or "",
         "serial": detail.get("serialNumber") or "",
+        "asset_id": detail.get("assetId") or "",
+        "codes": _codes(detail),
         "warranty": expires.isoformat() if expires else None,
         "lifetime": detail.get("lifetimeWarranty", False),
         "thumbnail": detail.get("thumbnailId") or detail.get("imageId"),
@@ -283,5 +311,5 @@ def device_info(entry: ConfigEntry) -> dict[str, Any]:
         "identifiers": {(DOMAIN, entry.unique_id)},
         "name": entry.title,
         "manufacturer": "Homebox",
-        "configuration_url": entry.data["url"],
+        "configuration_url": browser_url(entry),
     }

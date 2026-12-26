@@ -7,7 +7,11 @@
         "data": {
           "url": "Homebox address",
           "api_key": "API key",
-          "verify_ssl": "Verify the SSL certificate"
+          "verify_ssl": "Verify the SSL certificate",
+          "link_url": "Address for links and QR labels"
+        },
+        "data_description": {
+          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example https://homebox.example.com. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
         }
       },
       "reauth_confirm": {
@@ -22,7 +26,11 @@
         "data": {
           "url": "Homebox address",
           "api_key": "API key",
-          "verify_ssl": "Verify the SSL certificate"
+          "verify_ssl": "Verify the SSL certificate",
+          "link_url": "Address for links and QR labels"
+        },
+        "data_description": {
+          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example https://homebox.example.com. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
         }
       },
       "collection": {
@@ -37,7 +45,8 @@
       "cannot_connect": "Could not reach Homebox.",
       "invalid_auth": "Homebox rejected the API key.",
       "unknown": "Homebox returned an error. Version 0.27 or later is needed.",
-      "wrong_collection": "That key cannot reach this collection."
+      "wrong_collection": "That key cannot reach this collection.",
+      "invalid_url": "Enter a full address starting with http:// or https://."
     },
     "abort": {
       "already_configured": "This collection is already set up.",
@@ -54,9 +63,15 @@
           "admin_only": "Only admins can open the panel",
           "allow_edits": "Allow changes to Homebox",
           "follow_devices": "Update linked items when a device is renamed or moved",
-          "link_url": "Address QR labels open (blank uses the server address)"
+          "link_url": "Address for links and QR labels"
+        },
+        "data_description": {
+          "link_url": "Used for every link to Homebox that you open from Home Assistant, and for QR labels, for example https://homebox.example.com. Blank uses the Homebox address. The integration itself always connects to the Homebox address."
         }
       }
+    },
+    "error": {
+      "invalid_url": "Enter a full address starting with http:// or https://."
     }
   },
   "entity": {

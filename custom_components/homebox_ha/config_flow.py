@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -32,12 +33,27 @@ from .const import (
     OPT_WARRANTY_DAYS,
 )
 
+LINK_URL = re.compile(r"https?://[^\s/]\S*", re.IGNORECASE)
+
+
+def _link_field(value: str | None) -> dict[vol.Optional, Any]:
+    return {vol.Optional(OPT_LINK_URL, description={"suggested_value": value}): str}
+
+
+def _link_url(user_input: Mapping[str, Any], errors: dict[str, str]) -> str:
+    """The address for links, or "" to use the server address."""
+    url = user_input.get(OPT_LINK_URL, "").strip().rstrip("/")
+    if url and not LINK_URL.fullmatch(url):
+        errors[OPT_LINK_URL] = "invalid_url"
+    return url
+
+
 PASSWORD = selector.TextSelector(
     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
 )
 
 
-def _schema(defaults: Mapping[str, Any]) -> vol.Schema:
+def _schema(defaults: Mapping[str, Any], link_url: str | None) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(CONF_URL, default=defaults.get(CONF_URL, "http://")): str,
@@ -45,6 +61,7 @@ def _schema(defaults: Mapping[str, Any]) -> vol.Schema:
             vol.Required(
                 CONF_VERIFY_SSL, default=defaults.get(CONF_VERIFY_SSL, True)
             ): bool,
+            **_link_field(link_url),
         }
     )
 
@@ -54,6 +71,7 @@ class HomeboxConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
+        self._link_url = ""
         self._collections: dict[str, str] = {}  # id -> name
 
     async def _check(
@@ -76,14 +94,18 @@ class HomeboxConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
+            link_url = _link_url(user_input, errors)
             data = _clean(user_input)
-            if found := await self._check(data, errors):
+            if not errors and (found := await self._check(data, errors)):
                 self._data, self._collections = data, found
+                self._link_url = link_url
                 if len(found) == 1:
                     return await self._async_add(next(iter(found)))
                 return await self.async_step_collection()
         return self.async_show_form(
-            step_id="user", data_schema=_schema(user_input or {}), errors=errors
+            step_id="user",
+            data_schema=_schema(user_input or {}, (user_input or {}).get(OPT_LINK_URL)),
+            errors=errors,
         )
 
     async def async_step_collection(
@@ -110,7 +132,9 @@ class HomeboxConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(collection)
         self._abort_if_unique_id_configured()
         return self.async_create_entry(
-            title=self._collections[collection], data=self._data
+            title=self._collections[collection],
+            data=self._data,
+            options={OPT_LINK_URL: self._link_url},
         )
 
     async def _async_update(
@@ -122,10 +146,16 @@ class HomeboxConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
+            options = dict(entry.options)
+            # Only reconfigure shows the field; reauth leaves it alone
+            if step_id == "reconfigure":
+                options[OPT_LINK_URL] = _link_url(user_input, errors)
             data = _clean({**entry.data, **user_input})
-            if found := await self._check(data, errors):
+            if not errors and (found := await self._check(data, errors)):
                 if entry.unique_id in found:
-                    return self.async_update_reload_and_abort(entry, data=data)
+                    return self.async_update_reload_and_abort(
+                        entry, data=data, options=options
+                    )
                 errors["base"] = "wrong_collection"
         return self.async_show_form(step_id=step_id, data_schema=schema, errors=errors)
 
@@ -148,8 +178,9 @@ class HomeboxConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         entry = self._get_reconfigure_entry()
+        link_url = (user_input or entry.options).get(OPT_LINK_URL)
         return await self._async_update(
-            entry, "reconfigure", user_input, _schema(entry.data)
+            entry, "reconfigure", user_input, _schema(entry.data, link_url)
         )
 
     @staticmethod
@@ -159,8 +190,9 @@ class HomeboxConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 def _clean(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The connection details; the link address is kept in the options."""
     return {
-        **data,
+        **{k: v for k, v in data.items() if k != OPT_LINK_URL},
         CONF_URL: data[CONF_URL].strip().rstrip("/"),
         CONF_API_KEY: data[CONF_API_KEY].strip(),
     }
@@ -171,11 +203,14 @@ class HomeboxOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         options = self.config_entry.options
+        errors: dict[str, str] = {}
         if user_input is not None:
-            # A cleared box is left out of the input, so default it to empty
-            return self.async_create_entry(
-                data={**options, OPT_LINK_URL: "", **user_input}
-            )
+            # A cleared box is left out of the input, which reads as empty
+            link_url = _link_url(user_input, errors)
+            if not errors:
+                return self.async_create_entry(
+                    data={**options, **user_input, OPT_LINK_URL: link_url}
+                )
 
         def required(key: str) -> vol.Required:
             return vol.Required(key, default=options.get(key, DEFAULTS[key]))
@@ -193,10 +228,8 @@ class HomeboxOptionsFlow(OptionsFlow):
                     required(OPT_ADMIN_ONLY): bool,
                     required(OPT_ALLOW_EDITS): bool,
                     required(OPT_FOLLOW): bool,
-                    vol.Optional(
-                        OPT_LINK_URL,
-                        description={"suggested_value": options.get(OPT_LINK_URL)},
-                    ): str,
+                    **_link_field((user_input or options).get(OPT_LINK_URL)),
                 }
             ),
+            errors=errors,
         )

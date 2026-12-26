@@ -12,6 +12,7 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
   - Keep photos, receipts, manuals, warranty files and web links with an item.
   - Schedule, edit and delete maintenance, and manage tags.
   - Download QR labels that open an item or a place in Homebox.
+  - [Scan](#scanning) those labels and product barcodes to find, or add, an item.
 - **Device sync:** link Home Assistant devices to Homebox items, or add a device as a new item
   with its maker, model, serial number and area.
 - **Sensors:** items, locations, total value, insured value, warranties ending and maintenance due.
@@ -25,6 +26,31 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 |---|---|
 | ![Overview on a phone](docs/images/overview-phone.png) | ![Devices on a phone](docs/images/devices-phone.png) |
 
+## Scanning
+
+The scan button at the top of the panel reads QR codes and barcodes.
+
+| Scanned | What happens |
+|---|---|
+| A QR label from this panel or from Homebox, including asset ID labels | Opens the item or place. The server address in the label doesn't matter. |
+| A product barcode, serial number or asset ID | Opens the matching item, or lists them if there are several. |
+| A code nothing matches | Offers a new item with the code in a custom field called `Barcode`. |
+
+Codes are compared with each item's serial number, asset ID and custom fields. Homebox has no
+barcode field of its own, so to teach it an existing item's barcode, add a custom field called
+`Barcode` to that item. Pictures are decoded in your browser and codes are never sent to a lookup
+service.
+
+How you scan depends on where Home Assistant is open:
+
+| Where | Scanning |
+|---|---|
+| Companion app with a built-in scanner | The app's scanner, over http or https. |
+| Browser over **https** | Live camera in the panel, or a photo. |
+| Browser over **http** | Browsers block live camera access, so take or choose a photo of the code, or type it. |
+
+A USB or Bluetooth barcode reader also works: click in the **Or type it** box and scan.
+
 ## Requirements
 
 - Homebox 0.27 or later, with `HBOX_AUTH_API_KEY_PEPPER` set (needed for API keys)
@@ -36,7 +62,13 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 2. Download **Homebox-ha** and restart Home Assistant.
 3. In Homebox, create an API key under your profile.
 4. In Home Assistant, go to **Settings → Devices & services → Add integration → Homebox-ha** and
-   enter your Homebox address and the key. If you have more than one collection, you choose\n   which one. Add the integration again for another.
+   enter your Homebox address and the key. If you have more than one collection, you choose
+   which one. Add the integration again for another.
+
+The **Homebox address** is what Home Assistant connects to. If you open Homebox at a different
+address, for example a domain name instead of a local IP, enter that in **Address for links and QR
+labels**. It is used by the panel's *Open Homebox* button, the device's *Visit* link and QR labels.
+Change it later under **Reconfigure** or in the integration's options.
 
 ## What it changes in Homebox
 
@@ -58,8 +90,8 @@ Nothing changes until you ask for it.
   Assistant's name and area replace any you set in Homebox. Archived items are left alone, as is
   an item already in a tub or shelf inside the new room. Renaming an area does not move items.
 - Turn off **Allow changes to Homebox** in the integration's options to make it read-only.
-- QR labels open the server address you set up with. If your phone reaches Homebox at another
-  address, put it in the **Address QR labels open** option before printing.
+- QR labels open your **Address for links and QR labels**, or the Homebox address if that is
+  blank. Set it before printing.
 
 The panel is admin-only by default. If you open it to everyone, every Home Assistant user can see
 the inventory and, unless editing is off, change it.
@@ -72,3 +104,6 @@ Tests run against a real Homebox release binary:
 pip install pytest-homeassistant-custom-component home-assistant-frontend
 HOMEBOX_BIN=/path/to/homebox pytest
 ```
+
+The panel's scanning tests run in a real browser and are skipped unless it is installed:
+`pip install playwright pillow && playwright install --with-deps chromium`.

@@ -15,6 +15,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.homebox_ha.const import DOMAIN
 from custom_components.homebox_ha.repeat import next_date
+from custom_components.homebox_ha.scan import asset_id, parse_label
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -542,3 +543,266 @@ async def test_repeating_maintenance(hass, server, entry, ws):
 )
 def test_next_date(note, done, expected):
     assert next_date(note, done) == expected
+
+
+ID = "0f9b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (f"http://10.0.0.2:3100/item/{ID}", ("entity", ID)),
+        (f"https://homebox.example.com/sub/location/{ID}/", ("entity", ID)),
+        (f"https://h.example.com/item/{ID.upper()}/edit?x=1", ("entity", ID)),
+        (f"/entity/{ID}", ("entity", ID)),
+        ("https://h.example.com/a/000-042", ("asset", "000-042")),
+        ("https://h.example.com/assets/42", ("asset", "000-042")),
+        ("https://h.example.com/a/000-000", None),
+        ("https://h.example.com/item/nonsense", None),
+        ("https://example.com/manual.pdf", None),
+        ("4006381333931", None),
+        (f"item/{ID}", None),
+        ("http://[broken", None),
+    ],
+)
+def test_parse_label(code, expected):
+    assert parse_label(code) == expected
+
+
+def test_asset_id():
+    assert asset_id("000-042") == asset_id("#42") == asset_id("000042") == "000-042"
+    assert asset_id("123-4567") == "123-4567"  # as Homebox splits long ones
+    # A product barcode is never taken for an asset ID
+    assert asset_id("96385074") is None and asset_id("4006381333931") is None
+    assert asset_id("0") is None and asset_id("12a") is None
+
+
+async def test_scan(hass, server, entry, ws):
+    async def found(code):
+        result = await ws("scan", code=code)
+        assert result["success"], result
+        return [(m["kind"], m["id"]) for m in result["result"]["matches"]]
+
+    assert (await ws("save_location", name="Garage", parent_id=""))["success"]
+    place = next(
+        loc["id"]
+        for loc in entry.runtime_data.data["locations"]
+        if loc["name"] == "Garage"
+    )
+    drill = (
+        await ws(
+            "create_item",
+            changes={
+                "name": "Drill",
+                "locationId": place,
+                "serialNumber": "Sn-77A",
+                "fields": [{"type": "text", "name": "Barcode", "textValue": "036000291452"}],
+            },
+        )
+    )["result"]
+    saved = await detail(hass, server, drill)
+    assert [(f["name"], f["textValue"]) for f in saved["fields"]] == [
+        ("Barcode", "036000291452")
+    ]
+    drills = [("item", drill)]
+
+    # The custom field, with a UPC-A also read as an EAN-13
+    assert await found("036000291452") == drills
+    assert await found("0036000291452") == drills
+    assert await found(" sn-77a ") == drills
+    number = saved["assetId"]
+    assert number
+    assert await found(number) == drills
+    assert await found(str(int(number.replace("-", "")))) == drills
+    # Homebox's labels, and ours, whatever address they were printed with
+    assert await found(f"http://192.0.2.1/item/{drill}") == drills
+    assert await found(f"https://elsewhere.example.com/a/{number}") == drills
+    assert await found(f"https://elsewhere.example.com/location/{place}") == [
+        ("location", place)
+    ]
+
+    gone = await ws("scan", code=f"https://h.example.com/item/{ID}")
+    assert gone["result"] == {
+        "code": f"https://h.example.com/item/{ID}",
+        "label": True,
+        "matches": [],
+    }
+    assert (await ws("scan", code="4006381333931"))["result"]["label"] is False
+    assert await found("   ") == []
+    assert not (await ws("scan", code=""))["success"]
+
+    # Added in Homebox itself since the last refresh
+    def make():
+        kind = next(
+            k["id"] for k in server.get("/entity-types") if not k["isLocation"]
+        )
+        response = server.api.post(
+            "/entities", json={"name": "Saw", "quantity": 1, "entityTypeId": kind}
+        )
+        response.raise_for_status()
+        return response.json()["id"]
+
+    saw = await hass.async_add_executor_job(make)
+    assert await found(f"https://h.example.com/item/{saw}") == [("item", saw)]
+
+    # Two with the same code: both, to choose from
+    other = (
+        await ws("create_item", changes={"name": "Spare", "serialNumber": "036000291452"})
+    )["result"]
+    assert sorted(await found("036000291452")) == sorted(
+        [("item", drill), ("item", other)]
+    )
+
+    # Scanning only reads, so it works when editing is off
+    hass.config_entries.async_update_entry(entry, options={"allow_edits": False})
+    await hass.async_block_till_done()
+    assert await found("sn-77a") == drills
+
+
+async def test_label_from_another_collection(hass, server, entry, ws):
+    def second():
+        server.api.post("/groups", json={"name": "Second"}).raise_for_status()
+        return {g["name"]: g["id"] for g in server.get("/groups/all")}
+
+    collections = await hass.async_add_executor_job(second)
+    result = await add(hass, server)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"collection": collections["Second"]}
+    )
+    await hass.async_block_till_done()
+    other = result["result"]
+    made = await hass.services.async_call(
+        DOMAIN,
+        "create_item",
+        {"config_entry_id": other.entry_id, "name": "Kettle", "serial": "K1"},
+        blocking=True,
+        return_response=True,
+    )
+    found = (await ws("scan", code=f"https://h.example.com/item/{made['item_id']}"))[
+        "result"
+    ]["matches"]
+    assert found == [{"kind": "item", "id": made["item_id"], "entry_id": other.entry_id}]
+    # Serial numbers and the like stay within the collection being looked at
+    assert (await ws("scan", code="K1"))["result"]["matches"] == []
+
+
+async def reconfigure(hass, entry):
+    return await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "reconfigure", "entry_id": entry.entry_id}
+    )
+
+
+async def test_links_use_the_chosen_address(hass, server, hass_ws_client, hass_client):
+    assert await async_setup_component(hass, "http", {})
+    link = "https://homebox.example.com/"
+    start = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "user"}
+    )
+    assert "link_url" in start["data_schema"].schema
+    form = {"url": server.url, "api_key": server.key, "verify_ssl": True}
+    bad = await hass.config_entries.flow.async_configure(
+        start["flow_id"], {**form, "link_url": "homebox.example.com"}
+    )
+    assert bad["errors"] == {"link_url": "invalid_url"}
+    result = await hass.config_entries.flow.async_configure(
+        start["flow_id"], {**form, "link_url": link}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    entry = result["result"]
+    assert entry.options == {"link_url": "https://homebox.example.com"}
+    assert "link_url" not in entry.data and entry.data["url"] == server.url
+
+    socket = await hass_ws_client(hass)
+
+    async def panel_url():
+        # A new connection each time, so no earlier feed gets in the way
+        fresh = await hass_ws_client(hass)
+        await fresh.send_json_auto_id({"type": f"{DOMAIN}/subscribe"})
+        assert (await fresh.receive_json())["success"]
+        event = await fresh.receive_json()
+        await fresh.close()
+        return event["event"]["instances"][0]["url"]
+
+    def device_url():
+        (hub,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        return hub.configuration_url
+
+    async def qr_data():
+        await socket.send_json_auto_id(
+            {
+                "type": f"{DOMAIN}/create_item",
+                "entry_id": entry.entry_id,
+                "changes": {"name": "Lamp"},
+            }
+        )
+        while (reply := await socket.receive_json())["type"] != "result":
+            pass
+        seen = []
+        client = entry.runtime_data.client
+        real = client.qrcode
+
+        async def qrcode(data):
+            seen.append(data)
+            return await real(data)
+
+        client.qrcode = qrcode
+        http = await hass_client()
+        response = await http.get(f"/api/{DOMAIN}/{entry.entry_id}/qr/{reply['result']}")
+        assert response.status == 200
+        return seen[0].split("/item/")[0]
+
+    assert await panel_url() == device_url() == "https://homebox.example.com"
+    assert await qr_data() == "https://homebox.example.com"
+    # The integration itself still talks to the server address
+    assert entry.runtime_data.client.url == server.url
+
+    # Changing it in the options takes effect at once
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    settings = {
+        "scan_interval": 15,
+        "warranty_days": 90,
+        "admin_only": True,
+        "allow_edits": True,
+        "follow_devices": False,
+    }
+    bad = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {**settings, "link_url": "nope"}
+    )
+    assert bad["errors"] == {"link_url": "invalid_url"}
+    await hass.config_entries.options.async_configure(
+        flow["flow_id"], {**settings, "link_url": "http://inventory.example.com"}
+    )
+    await hass.async_block_till_done()
+    assert await panel_url() == device_url() == "http://inventory.example.com"
+
+    # Cleared in reconfigure, links go back to the server address
+    flow = await reconfigure(hass, entry)
+    assert "link_url" in flow["data_schema"].schema
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], form)
+    await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful", result
+    assert entry.options["link_url"] == ""
+    assert entry.options["scan_interval"] == 15
+    assert await panel_url() == device_url() == server.url
+
+    flow = await reconfigure(hass, entry)
+    await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {**form, "link_url": link}
+    )
+    await hass.async_block_till_done()
+    assert await panel_url() == device_url() == "https://homebox.example.com"
+
+    # A new key leaves the address alone
+    entry.async_start_reauth(hass)
+    await hass.async_block_till_done()
+    flow = next(
+        f
+        for f in hass.config_entries.flow.async_progress()
+        if f["context"]["source"] == "reauth"
+    )
+    await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"api_key": server.key}
+    )
+    await hass.async_block_till_done()
+    assert entry.options["link_url"] == "https://homebox.example.com"

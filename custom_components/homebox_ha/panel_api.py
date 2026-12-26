@@ -17,16 +17,15 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
-from . import sync
+from . import scan, sync
 from .api import HomeboxError
 from .const import (
     DOMAIN,
     LINK_FIELD,
     OPT_ALLOW_EDITS,
-    OPT_LINK_URL,
     SIGNAL_UPDATED,
 )
-from .coordinator import HomeboxCoordinator, linked_device
+from .coordinator import HomeboxCoordinator, browser_url, linked_device
 
 MAX_UPLOAD = 25 * 1024 * 1024
 DOCUMENT_KINDS = ["photo", "manual", "warranty", "receipt", "attachment"]
@@ -104,7 +103,7 @@ def _payload(hass: HomeAssistant) -> dict[str, Any]:
             {
                 "entry_id": entry.entry_id,
                 "title": entry.title,
-                "url": entry.data["url"],
+                "url": browser_url(entry),
                 "allow_edits": coordinator.option(OPT_ALLOW_EDITS),
                 "error": None
                 if coordinator.last_update_success
@@ -179,6 +178,34 @@ async def ws_item(hass, coordinator, msg):
             for a in detail.get("attachments") or []
             if a.get("type") == "photo" and a.get("mimeType") in IMAGE_TYPES
         ],
+    }
+
+
+@_command(
+    "scan",
+    {vol.Required("code"): vol.All(cv.string, vol.Length(min=1, max=2048))},
+    edits=False,
+)
+async def ws_scan(hass, coordinator, msg):
+    code = msg["code"].strip()
+    entry_id = coordinator.config_entry.entry_id
+    matches = scan.find(coordinator.data, code)
+    if not matches:
+        # It may have been added in Homebox since the last refresh
+        await coordinator.async_refresh()
+        matches = scan.find(coordinator.data, code)
+    label = scan.parse_label(code)
+    # A label's id is unique, so it may name something in another collection.
+    # Asset IDs and product codes repeat between collections, so those don't.
+    if not matches and label and label[0] == "entity":
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+            if matches := scan.find(entry.runtime_data.data, code):
+                entry_id = entry.entry_id
+                break
+    return {
+        "code": code,
+        "label": label is not None,
+        "matches": [{**m, "entry_id": entry_id} for m in matches],
     }
 
 
@@ -513,9 +540,7 @@ class QrView(HomeAssistantView):
                 page = "item"
             else:
                 return web.Response(status=404)
-            base = (
-                coordinator.option(OPT_LINK_URL) or coordinator.config_entry.data["url"]
-            ).rstrip("/")
+            base = browser_url(coordinator.config_entry)
             body, content_type = await coordinator.client.qrcode(
                 f"{base}/{page}/{entity_id}"
             )
@@ -561,6 +586,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_subscribe,
         ws_refresh,
         ws_item,
+        ws_scan,
         ws_save_item,
         ws_create_item,
         ws_add_maintenance,
