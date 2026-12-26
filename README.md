@@ -13,6 +13,7 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
     nothing to count are hidden.
   - Add, edit and delete items, including their custom fields.
   - Items open read-only; **Edit** changes them.
+  - **Open device** goes from a linked item to the device's Home Assistant page (admins).
   - Add, rename, move and delete rooms and containers such as storage tubs.
   - Keep photos, receipts, manuals, warranty files and web links with an item.
   - Schedule, edit and delete maintenance, and manage tags.

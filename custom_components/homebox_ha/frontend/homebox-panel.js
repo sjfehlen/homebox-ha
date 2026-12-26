@@ -296,6 +296,12 @@ class HomeboxPanel extends HTMLElement {
     return !where || priceIn.includes(where);
   }
 
+  // Home Assistant's own page for a device; only admins can open it
+  _openDevice(id) {
+    if (!id || !this._hass.user?.is_admin || (this._hass.devices && !this._hass.devices[id])) return "";
+    return `<button type="button" class="act" data-action="open-device" data-id="${esc(id)}">Open device</button>`;
+  }
+
   _locationName(id) {
     return this._data.locations.find((l) => l.id === id)?.path || "No location";
   }
@@ -634,6 +640,7 @@ class HomeboxPanel extends HTMLElement {
             <button class="act" data-action="ignore" data-id="${esc(d.id)}" data-ignored="1">Ignore</button>`;
       }
       const note = item ? `Linked to ${item.name}` : d.matches.length ? `Looks like ${byId.get(d.matches[0])?.name}` : "";
+      buttons = this._openDevice(d.id) + buttons;
       return `<div class="row device"><div class="item"><span class="grow">${esc(d.name)}<div class="sub">${esc(about)}</div>
         ${note ? `<div class="sub">${esc(note)}</div>` : ""}</span></div>${buttons}</div>`;
     };
@@ -767,6 +774,7 @@ class HomeboxPanel extends HTMLElement {
       `${photos}<dl class="details">${details.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
       ${item.attachments?.length ? this._documents(readOnly, item) : ""}${this._itemMaintenance(readOnly, item)}
       <div class="actions">
+        ${this._openDevice(item.device_id)}
         ${data.allow_edits ? `<button type="button" class="act solid" data-action="edit-item" data-id="${esc(item.id)}">Edit</button>` : ""}
         <button type="button" class="act" data-action="qr" data-id="${esc(item.id)}">QR label</button></div>`
     );
@@ -808,6 +816,7 @@ class HomeboxPanel extends HTMLElement {
     const actions = item
       ? `<div class="actions">
           ${data.allow_edits ? `<button type="button" class="act danger" data-action="delete-item" data-id="${esc(item.id)}">Delete item</button>` : ""}
+          ${this._openDevice(item.device_id)}
           <button type="button" class="act" data-action="qr" data-id="${esc(item.id)}">QR label</button>
           ${data.allow_edits ? `<button type="button" class="act" data-action="schedule" data-id="${esc(item.id)}">Schedule maintenance</button>` : ""}</div>`
       : "";
@@ -1292,6 +1301,12 @@ class HomeboxPanel extends HTMLElement {
     if (action === "mode") return this._setMode(set.mode);
     if (action === "settings") return this._view.tab === "settings" || this._unsaved() ? undefined : this._go({ tab: "settings" });
     if (!data) return;
+    if (action === "open-device") {
+      if (this._unsaved()) return;
+      if (this._dialog.open) this._dialog.close();
+      history.pushState(null, "", `/config/devices/device/${encodeURIComponent(set.id)}`);
+      return window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    }
     if (action === "scan") return this._scan();
     if (action === "scan-open") return this._showMatch({ kind: "item", id: set.id, entry_id: data.entry_id });
     if (action === "refresh") return this._do("refresh", {}, "Refreshed");

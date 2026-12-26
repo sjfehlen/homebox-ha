@@ -198,6 +198,7 @@ def open_panel(playwright):
                     "purchasePrice": 0, "tags": [], "photos": [],
                     "attachments": [{"id": "a", "title": "Manual", "type": "manual"}],
                     "location": {"id": GARAGE, "name": "Garage"},
+                    "device_id": "tv" if found["id"] == DRILL else None,
                 }  # fmt: skip
             if message["type"] == "homebox_ha/devices":
                 return {
@@ -446,7 +447,7 @@ def test_view_then_edit(open_panel):
     open_item(page, "Cordless drill")
     assert page.locator("dialog :is(input, select, textarea)").count() == 0
     # The maintenance row opens the item itself; nothing here changes anything
-    assert dialog_actions(page) == ["download", "item", "edit-item", "qr", "close"]
+    assert dialog_actions(page) == ["download", "item", "open-device", "edit-item", "qr", "close"]
     page.get_by_role("button", name="Edit", exact=True).click()
     name = page.locator('dialog input[name="name"]')
     sync_api.expect(name).to_have_value("Cordless drill")
@@ -468,7 +469,7 @@ def test_view_without_editing(open_panel):
     page = open_panel(edits=False)
     open_item(page, "Cordless drill")
     assert page.locator("dialog :is(input, select, textarea)").count() == 0
-    assert dialog_actions(page) == ["download", "item", "qr", "close"]
+    assert dialog_actions(page) == ["download", "item", "open-device", "qr", "close"]
     page.get_by_role("button", name="QR label").click()
     sync_api.expect(page.locator("dialog .qr")).to_be_visible()
     sync_api.expect(page.locator("dialog p.sub")).to_have_text("Garage")
@@ -483,7 +484,7 @@ def test_find_mode_is_read_only(open_panel):
     page.locator('.results button[data-action="item"]').click()
     title(page, "Cordless drill")
     # Nothing here changes anything; maintenance is still ticked off under Upkeep
-    assert dialog_actions(page) == ["download", "item", "qr", "close"]
+    assert dialog_actions(page) == ["download", "item", "open-device", "qr", "close"]
     page.get_by_role("button", name="Close").click()
     page.get_by_role("button", name="Manage").click()
     sync_api.expect(page.locator('nav button[data-tab="devices"]')).to_be_visible()
@@ -573,3 +574,17 @@ def test_choosing_the_overview(open_panel):
     assert page.locator('input[data-filter="search"]').count() == 0
     assert page.locator("main h2").count() == 0
     assert not page.errors
+
+
+def test_open_device(open_panel):
+    page = open_panel(mode="find")
+    open_item(page, "Charger")
+    assert page.get_by_role("button", name="Open device").count() == 0
+    page.get_by_role("button", name="Close").click()
+    open_item(page, "Cordless drill")
+    page.get_by_role("button", name="Open device").click()
+    assert page.evaluate("location.pathname") == "/config/devices/device/tv"
+
+    page = open_panel(admin=False)
+    open_item(page, "Cordless drill")
+    assert page.get_by_role("button", name="Open device").count() == 0
