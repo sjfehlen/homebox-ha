@@ -8,6 +8,7 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 
 - **Panel:** overview, searchable items, places, upkeep and devices.
   - Add, edit and delete items, including their custom fields.
+  - Items open read-only; **Edit** changes them.
   - Add, rename, move and delete rooms and containers such as storage tubs.
   - Keep photos, receipts, manuals, warranty files and web links with an item.
   - Schedule, edit and delete maintenance, and manage tags.
@@ -105,5 +106,5 @@ pip install pytest-homeassistant-custom-component home-assistant-frontend
 HOMEBOX_BIN=/path/to/homebox pytest
 ```
 
-The panel's scanning tests run in a real browser and are skipped unless it is installed:
+The panel tests run in a real browser and are skipped unless it is installed:
 `pip install playwright pillow && playwright install --with-deps chromium`.

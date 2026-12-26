@@ -1,4 +1,4 @@
-"""Scanning in the panel, in a real Chromium with a stand-in Home Assistant.
+"""Viewing, editing and scanning in the panel, in a real Chromium with a stand-in Home Assistant.
 
 Skipped unless Playwright and its Chromium are installed:
 
@@ -65,7 +65,11 @@ def instance(allow_edits=True):
     return {
         "entry_id": "entry", "title": "Home", "url": "https://homebox.example.com",
         "allow_edits": allow_edits, "error": None, "expiring": [], "due": [],
-        "currency": "USD", "archived": [], "maintenance": [], "tags": [],
+        "currency": "USD", "archived": [], "tags": [],
+        "maintenance": [{
+            "id": "m", "item_id": DRILL, "item": "Cordless drill", "name": "Oil it",
+            "scheduled": "2030-01-01", "completed": "", "cost": 0, "description": "",
+        }],
         "types": [{"id": "t", "name": "Item"}], "location_types": [],
         "locations": [{"id": GARAGE, "name": "Garage", "path": "Garage", "parent": None}],
         "items": [
@@ -190,7 +194,8 @@ def open_panel(playwright):
                 found = next(i for i in data["items"] if i["id"] == message["item_id"])
                 return {
                     "id": found["id"], "name": found["name"], "quantity": 1,
-                    "purchasePrice": 0, "tags": [], "photos": [], "attachments": [],
+                    "purchasePrice": 0, "tags": [], "photos": [],
+                    "attachments": [{"id": "a", "title": "Manual", "type": "manual"}],
                     "location": {"id": GARAGE, "name": "Garage"},
                 }  # fmt: skip
             return None
@@ -401,3 +406,48 @@ def test_companion_app_scanner(open_panel):
         "restart",
     ]
     assert scanned(page) == [EAN] and not page.errors
+
+
+def open_item(page, name):
+    page.locator('nav button[data-tab="items"]').click()
+    page.locator('.results button[data-action="item"]', has_text=name).click()
+    title(page, name)
+
+
+def dialog_actions(page):
+    return page.locator("dialog [data-action]").evaluate_all(
+        "(found) => found.map((e) => e.dataset.action)"
+    )
+
+
+def test_view_then_edit(open_panel):
+    page = open_panel()
+    open_item(page, "Cordless drill")
+    assert page.locator("dialog :is(input, select, textarea)").count() == 0
+    # The maintenance row opens the item itself; nothing here changes anything
+    assert dialog_actions(page) == ["download", "item", "edit-item", "qr", "close"]
+    page.get_by_role("button", name="Edit", exact=True).click()
+    name = page.locator('dialog input[name="name"]')
+    sync_api.expect(name).to_have_value("Cordless drill")
+
+    # Leaving for the read-only view would lose what was typed
+    name.fill("Drill")
+    page.locator('dialog button.item[data-action="item"]').click()
+    sync_api.expect(page.locator(".toast")).to_contain_text("Save or cancel")
+    sync_api.expect(name).to_have_value("Drill")
+
+    page.get_by_role("button", name="Save").click()
+    sync_api.expect(page.locator("dialog")).to_be_hidden()
+    saved = next(c for c in page.evaluate("calls") if c["type"].endswith("save_item"))
+    assert saved["changes"] == {"name": "Drill"}
+    assert not page.errors and not page.elsewhere
+
+
+def test_view_without_editing(open_panel):
+    page = open_panel(edits=False)
+    open_item(page, "Cordless drill")
+    assert page.locator("dialog :is(input, select, textarea)").count() == 0
+    assert dialog_actions(page) == ["download", "item", "qr", "close"]
+    page.get_by_role("button", name="QR label").click()
+    sync_api.expect(page.locator("dialog .qr")).to_be_visible()
+    sync_api.expect(page.locator("dialog p.sub")).to_have_text("Garage")

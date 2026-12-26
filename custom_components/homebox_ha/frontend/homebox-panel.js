@@ -96,6 +96,9 @@ video.camera { display:block; width:100%; max-height:45vh; background:#000; bord
 .qr { display:block; width:220px; max-width:100%; margin:0 auto; background:#fff; }
 .dialog-list { border:1px solid var(--divider-color); border-radius:8px; margin:6px 0; }
 .dialog-list .item { min-height:44px; padding:6px 10px; }
+.details { display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:12px 0; }
+.details dt { color:var(--secondary-text-color); }
+.details dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
 .photos { display:flex; gap:8px; overflow-x:auto; }
 .photos img { height:110px; border-radius:8px; }
 .buttons { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-top:16px; }
@@ -548,6 +551,50 @@ class HomeboxPanel extends HTMLElement {
     if (!d.open) d.showModal();
   }
 
+  // Items open read-only, so a stray tap can't change anything
+  async _viewItem(id) {
+    const data = this._data;
+    let item;
+    try {
+      item = await this._call("item", { item_id: id });
+    } catch (err) {
+      return this._toast(err?.message || String(err));
+    }
+    const fields = (item.fields || []).filter((f) => f.name !== "Home Assistant");
+    const details = [
+      ["Location", item.location && this._locationName(item.location.id)],
+      ["Type", item.entityType?.name],
+      ["Quantity", item.quantity],
+      ["Price each", item.purchasePrice ? this._money(item.purchasePrice) : ""],
+      ["Bought on", realDate(item.purchaseDate) && day(realDate(item.purchaseDate))],
+      ["Bought from", item.purchaseFrom],
+      ["Manufacturer", item.manufacturer],
+      ["Model number", item.modelNumber],
+      ["Serial number", item.serialNumber],
+      ["Warranty", item.lifetimeWarranty ? "Lifetime" : realDate(item.warrantyExpires) && `Ends ${day(realDate(item.warrantyExpires))}`],
+      ["Insured", item.insured ? "Yes" : ""],
+      ["Tags", (item.tags || []).map((t) => t.name).join(", ")],
+      ...fields.filter((f) => f.type !== "time").map((f) =>
+        [f.name, f.type === "boolean" ? (f.booleanValue ? "Yes" : "No") : f.type === "number" ? f.numberValue : f.textValue]),
+      ["Description", item.description],
+      ["Notes", item.notes],
+    ].filter(([, value]) => value !== "" && value !== null && value !== undefined && value !== false);
+    const photos = item.photos.length
+      ? `<div class="photos">${item.photos.map((p) => `<img alt="Photo" data-photo="${esc(item.id)}/${esc(p)}">`).join("")}</div>`
+      : "";
+    const readOnly = { ...data, allow_edits: false };
+    this._open(
+      item.name,
+      `${photos}<dl class="details">${details.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
+      ${item.attachments?.length ? this._documents(readOnly, item) : ""}${this._itemMaintenance(readOnly, item)}
+      <div class="actions">
+        ${data.allow_edits ? `<button type="button" class="act solid" data-action="edit-item" data-id="${esc(item.id)}">Edit</button>` : ""}
+        <button type="button" class="act" data-action="qr" data-id="${esc(item.id)}">QR label</button></div>`
+    );
+    this._fillPhotos(this._dialog);
+    this._item = item;
+  }
+
   // A barcode given to a new item is kept in a custom field
   async _editItem(id, barcode) {
     const data = this._data;
@@ -962,7 +1009,7 @@ class HomeboxPanel extends HTMLElement {
       this._devices = null;
       this._render();
     }
-    if (kind === "item") return this._editItem(id);
+    if (kind === "item") return this._viewItem(id);
     if (this._dialog.open) this._dialog.close();
     this._filter = { search: "", location: id, tag: "" };
     return this._go({ tab: "items" });
@@ -1067,7 +1114,9 @@ class HomeboxPanel extends HTMLElement {
     if (action === "scan") return this._scan();
     if (action === "scan-open") return this._showMatch({ kind: "item", id: set.id, entry_id: data.entry_id });
     if (action === "refresh") return this._do("refresh", {}, "Refreshed");
-    if (action === "item") return this._editItem(set.id);
+    // The editor lists maintenance, whose rows open the item: keep what was typed
+    if (action === "item") return this._unsaved() ? undefined : this._viewItem(set.id);
+    if (action === "edit-item") return this._editItem(set.id);
     if (action === "add") return this._editItem();
     if (action === "more") {
       this._limit += PAGE;
