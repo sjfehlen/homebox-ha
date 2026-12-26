@@ -18,7 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from . import sync
 from .api import HomeboxError
-from .const import DOMAIN, OPT_ALLOW_EDITS, OPT_IGNORED, SIGNAL_UPDATED
+from .const import DOMAIN, OPT_ALLOW_EDITS, SIGNAL_UPDATED
 from .coordinator import HomeboxCoordinator, linked_device
 
 MAX_PHOTO = 10 * 1024 * 1024
@@ -267,14 +267,7 @@ async def ws_create_locations(hass, coordinator, msg):
     {vol.Required("device_id"): cv.string, vol.Required("ignored"): bool},
 )
 async def ws_ignore(hass, coordinator, msg):
-    entry = coordinator.config_entry
-    ignored = set(entry.options.get(OPT_IGNORED, []))
-    ignored.symmetric_difference_update(
-        {msg["device_id"]} if (msg["device_id"] in ignored) != msg["ignored"] else ()
-    )
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, OPT_IGNORED: sorted(ignored)}
-    )
+    sync.async_set_ignored(hass, coordinator, [msg["device_id"]], msg["ignored"])
 
 
 class PhotoView(HomeAssistantView):

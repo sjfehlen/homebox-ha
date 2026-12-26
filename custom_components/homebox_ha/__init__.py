@@ -106,6 +106,55 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             },
         )
 
+    async def import_device(call: ServiceCall) -> ServiceResponse:
+        coordinator = coordinator_for(call)
+        location = None
+        if name := call.data.get("location"):
+            location = await sync.async_location_for(coordinator, name)
+        item_id = await sync.async_import(
+            hass,
+            coordinator,
+            call.data["device_id"],
+            location,
+            call.data.get("type"),
+        )
+        return {"item_id": item_id}
+
+    hass.services.async_register(
+        DOMAIN,
+        "import_device",
+        import_device,
+        vol.Schema(
+            {
+                **ENTRY,
+                vol.Required("device_id"): cv.string,
+                vol.Optional("location"): cv.string,
+                vol.Optional("type"): cv.string,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async def ignore_devices(call: ServiceCall) -> None:
+        # Changes only this integration's settings, so read-only allows it
+        sync.async_set_ignored(
+            hass,
+            coordinator_for(call, edits=False),
+            call.data["device_id"],
+            call.data["ignored"],
+        )
+
+    hass.services.async_register(
+        DOMAIN,
+        "ignore_devices",
+        ignore_devices,
+        vol.Schema(
+            {
+                **ENTRY,
+                vol.Required("device_id"): vol.All(cv.ensure_list, [cv.string]),
+                vol.Optional("ignored", default=True): cv.boolean,
+            }
+        ),
+    )
     hass.services.async_register(DOMAIN, "refresh", refresh, vol.Schema(ENTRY))
     hass.services.async_register(
         DOMAIN,

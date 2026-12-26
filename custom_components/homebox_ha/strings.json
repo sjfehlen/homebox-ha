@@ -162,6 +162,46 @@
           "description": "Description."
         }
       }
+    },
+    "import_device": {
+      "name": "Import device",
+      "description": "Add a Home Assistant device to Homebox and link it.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Homebox",
+          "description": "Which Homebox."
+        },
+        "device_id": {
+          "name": "Device",
+          "description": "The device to add."
+        },
+        "location": {
+          "name": "Location",
+          "description": "Defaults to the device's area."
+        },
+        "type": {
+          "name": "Type",
+          "description": "Homebox item type; defaults to Item."
+        }
+      }
+    },
+    "ignore_devices": {
+      "name": "Ignore devices",
+      "description": "Hide devices from the list of those not in Homebox.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Homebox",
+          "description": "Which Homebox."
+        },
+        "device_id": {
+          "name": "Devices",
+          "description": "The devices."
+        },
+        "ignored": {
+          "name": "Ignored",
+          "description": "Turn off to restore them."
+        }
+      }
     }
   }
 }

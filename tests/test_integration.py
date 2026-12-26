@@ -199,12 +199,61 @@ async def test_import_link_unlink(hass, server, entry, ws):
     assert linked["serialNumber"] == "SN123"
 
 
+async def test_import_action_sets_type_and_template_fields(hass, server, entry):
+    def make_type():
+        template = server.api.post(
+            "/templates",
+            json={
+                "name": "Net",
+                "defaultQuantity": 1,
+                "fields": [{"type": "text", "name": "IP address", "textValue": ""}],
+            },
+        ).json()
+        server.api.post(
+            "/entity-types",
+            json={"name": "Network", "defaultTemplateId": template["id"]},
+        ).raise_for_status()
+
+    await hass.async_add_executor_job(make_type)
+    await entry.runtime_data.async_refresh()
+    tv = device(hass)
+    response = await hass.services.async_call(
+        DOMAIN,
+        "import_device",
+        {
+            "config_entry_id": entry.entry_id,
+            "device_id": tv.id,
+            "location": "Server Room",
+            "type": "network",
+        },
+        blocking=True,
+        return_response=True,
+    )
+    made = await detail(hass, server, response["item_id"])
+    assert made["entityType"]["name"] == "Network"
+    assert made["parent"]["name"] == "Server Room"
+    fields = {f["name"]: f["textValue"] for f in made["fields"]}
+    assert fields == {"IP address": "", "Home Assistant": tv.id}
+
+
 async def test_ignore(hass, server, entry, ws):
     tv = device(hass)
     await ws("ignore", device_id=tv.id, ignored=True)
     assert (await ws("devices"))["result"]["devices"][0]["ignored"]
     await ws("ignore", device_id=tv.id, ignored=False)
     assert not (await ws("devices"))["result"]["devices"][0]["ignored"]
+    for ignored in (True, False):
+        await hass.services.async_call(
+            DOMAIN,
+            "ignore_devices",
+            {
+                "config_entry_id": entry.entry_id,
+                "device_id": [tv.id],
+                "ignored": ignored,
+            },
+            blocking=True,
+        )
+        assert (await ws("devices"))["result"]["devices"][0]["ignored"] is ignored
 
 
 async def test_actions_and_maintenance(hass, server, entry, ws):

@@ -138,6 +138,18 @@ class HomeboxClient:
             },
         )
 
+    async def _template_fields(self, type_id: str) -> list[dict[str, Any]]:
+        for kind in await self.entity_types():
+            if kind["id"] == type_id and kind.get("defaultTemplateId"):
+                template = await self._request(
+                    "GET", f"/templates/{kind['defaultTemplateId']}"
+                )
+                return [
+                    {k: v for k, v in f.items() if k not in ("id", "timeValue")}
+                    for f in template.get("fields") or []
+                ]
+        return []
+
     async def create_item(
         self, name: str, location_id: str | None, changes: dict[str, Any]
     ) -> str:
@@ -149,6 +161,15 @@ class HomeboxClient:
         }
         if location_id:
             body["parentId"] = location_id
+        # The web form copies a type's template fields; the API leaves that to us
+        template = await self._template_fields(body["entityTypeId"])
+        if template:
+            own = changes.get("fields", [])
+            names = {f["name"] for f in own}
+            changes = {
+                **changes,
+                "fields": [f for f in template if f["name"] not in names] + own,
+            }
         item_id = (await self._request("POST", "/entities", json=body))["id"]
         try:
             await self.update_item(item_id, changes)

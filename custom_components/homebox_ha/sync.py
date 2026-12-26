@@ -5,7 +5,7 @@ from __future__ import annotations
 from difflib import SequenceMatcher
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -80,6 +80,21 @@ def devices(hass: HomeAssistant, coordinator: HomeboxCoordinator) -> dict[str, A
     }
 
 
+@callback
+def async_set_ignored(
+    hass: HomeAssistant,
+    coordinator: HomeboxCoordinator,
+    device_ids: list[str],
+    ignored: bool,
+) -> None:
+    entry = coordinator.config_entry
+    current = set(entry.options.get(OPT_IGNORED, []))
+    current = current | set(device_ids) if ignored else current - set(device_ids)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, OPT_IGNORED: sorted(current)}
+    )
+
+
 def _device(hass: HomeAssistant, device_id: str) -> dr.DeviceEntry:
     if device := dr.async_get(hass).async_get(device_id):
         return device
@@ -142,6 +157,7 @@ async def async_import(
     coordinator: HomeboxCoordinator,
     device_id: str,
     location_id: str | None = None,
+    type_name: str | None = None,
 ) -> str:
     """Make a new item from a device."""
     device = _device(hass, device_id)
@@ -155,7 +171,22 @@ async def async_import(
             raise HomeAssistantError(
                 "This device has no area, so choose a location for it"
             )
-    changes = {**_details(device), "fields": _link_fields([], device_id)}
+    changes: dict[str, Any] = {
+        **_details(device),
+        "fields": _link_fields([], device_id),
+    }
+    if type_name:
+        kind = next(
+            (
+                t
+                for t in coordinator.data["types"]
+                if t["name"].casefold() == type_name.casefold()
+            ),
+            None,
+        )
+        if not kind:
+            raise HomeAssistantError(f"Homebox has no item type called {type_name}")
+        changes["entityTypeId"] = kind["id"]
     return await coordinator.async_change(
         "create_item", _name(device) or "Device", location_id, changes
     )

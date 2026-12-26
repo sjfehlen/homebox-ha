@@ -12,7 +12,9 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
   with its maker, model, serial number and area.
 - **Sensors:** items, locations, total value, insured value, warranties ending and maintenance due.
 - **Calendar:** scheduled maintenance and warranty end dates.
-- **Actions:** `homebox_ha.create_item`, `homebox_ha.add_maintenance`, `homebox_ha.refresh`.
+- **Actions:** `homebox_ha.create_item`, `homebox_ha.add_maintenance`,
+  `homebox_ha.import_device`,
+  `homebox_ha.ignore_devices`, `homebox_ha.refresh`.
 
 | Phone overview | Phone devices |
 |---|---|

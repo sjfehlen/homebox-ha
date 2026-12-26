@@ -58,3 +58,28 @@ add_maintenance:
     description:
       selector:
         text:
+import_device:
+  fields:
+    config_entry_id: *entry
+    device_id:
+      required: true
+      selector:
+        device:
+    location:
+      selector:
+        text:
+    type:
+      selector:
+        text:
+ignore_devices:
+  fields:
+    config_entry_id: *entry
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+    ignored:
+      default: true
+      selector:
+        boolean:
