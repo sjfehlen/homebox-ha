@@ -835,6 +835,15 @@ async def test_attributes_on_the_device_page(hass, server, entry, ws):
         }
 
     assert shown() == {"Power or battery type": "2x AAA"}
+    # Readable by battery trackers
+    (battery,) = [
+        e.entity_id
+        for e in er.async_entries_for_device(registry, tv.id)
+        if e.platform == DOMAIN
+    ]
+    attributes = hass.states.get(battery).attributes
+    assert (attributes["battery_type"], attributes["battery_quantity"]) == ("AAA", 2)
+    assert "device_class" not in attributes
     # The device stays its owner's
     assert dr.async_get(hass).async_get(tv.id).config_entry_id != entry.entry_id
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+import re
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -21,6 +22,21 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import BUILTIN_ATTRIBUTES, OPT_DEVICE_ATTRIBUTES
 from .coordinator import HomeboxConfigEntry, HomeboxCoordinator, device_info
+
+
+# "2× AAA" or "2x AAA"
+CELLS = re.compile(r"\s*(\d+)\s*[×x]\s*(\S.*?)\s*")
+
+
+def _battery_attributes(value: Any) -> dict[str, Any] | None:
+    """What battery trackers such as Maintenance Supporter read off a sensor."""
+    if not isinstance(value, str):
+        return None
+    if cells := CELLS.fullmatch(value):
+        return {"battery_type": cells[2], "battery_quantity": int(cells[1])}
+    if value.strip().lower() == "rechargeable":
+        return {"battery_type": "Rechargeable", "battery_quantity": 1}
+    return None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -209,6 +225,12 @@ class HomeboxDeviceSensor(CoordinatorEntity[HomeboxCoordinator], SensorEntity):
             return None
         value = _attribute(self.coordinator, item, self._name)
         return value[:255] if isinstance(value, str) else value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self._name != "Power or battery type":
+            return None
+        return _battery_attributes(self.native_value)
 
 
 class HomeboxSensor(CoordinatorEntity[HomeboxCoordinator], SensorEntity):

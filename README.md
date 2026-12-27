@@ -25,6 +25,8 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
 - **Item details on device pages:** a linked item's attributes, such as its battery type or an IP
   address field, appear as diagnostic sensors on the device's own page. You choose which attributes
   under the panel's settings; `Power or battery type` is on to begin with.
+- **Battery types for trackers:** a value such as `2× AAA` or `Rechargeable` is also published as
+  `battery_type` and `battery_quantity`, which Maintenance Supporter's Battery Fleet reads.
 - **Sensors:** items, locations, total value, insured value, warranties ending and maintenance due.
 - **Calendar:** scheduled maintenance and warranty end dates.
 - **Actions:** `homebox_ha.create_item`, `homebox_ha.add_maintenance`,
