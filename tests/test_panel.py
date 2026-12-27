@@ -567,7 +567,7 @@ def test_empty_cards_are_left_out(open_panel):
 def test_choosing_the_overview(open_panel):
     page = open_panel()
     page.get_by_role("button", name="Settings").click()
-    for key in ("search", "items", "recent"):
+    for key in ("search", "items", "recent", "sankey"):
         page.locator(f'input[data-pref="overview"][value="{key}"]').uncheck()
     page.locator('nav button[data-tab="overview"]').click()
     assert page.locator(".tiles .label").all_inner_texts() == ["Locations"]
@@ -598,3 +598,12 @@ def test_open_in_homebox(open_panel):
         "https://homebox.example.com/item/44444444-4444-4444-8444-444444444444"
     )
     assert link.get_attribute("target") == "_blank"
+
+
+def test_chart_of_locations(open_panel):
+    page = open_panel()
+    node = page.locator(f'.sankey g[data-id="{GARAGE}"]')
+    sync_api.expect(node.locator("title")).to_have_text("Garage: 3 items")
+    node.press("Enter")
+    assert page.locator('select[data-filter="location"]').input_value() == GARAGE
+    assert not page.errors

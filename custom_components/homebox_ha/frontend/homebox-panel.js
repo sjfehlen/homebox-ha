@@ -15,13 +15,14 @@ const PREFS_KEY = "homebox.prefs";
 // What the overview can show, top to bottom
 const OVERVIEW = [
   ["search", "Search box"], ["items", "Items"], ["value", "Total value"], ["insured", "Insured value"],
-  ["locations", "Locations"], ["maintenance", "Maintenance due"], ["warranties", "Warranties ending"],
+  ["locations", "Locations"], ["sankey", "Chart of items by location"], ["maintenance", "Maintenance due"], ["warranties", "Warranties ending"],
   ["due", "List of maintenance due now"], ["expiring", "List of warranties ending soon"], ["recent", "Recently changed"],
 ];
 const PRICE_PLACES = [["lists", "Item lists"], ["places", "Room and tub totals"], ["details", "Item details"]];
 const PREFS = {
   mode: "find", start: "overview", idle: 5, prices: "manage",
   priceIn: PRICE_PLACES.map(([key]) => key), overview: OVERVIEW.map(([key]) => key),
+  known: OVERVIEW.map(([key]) => key),
 };
 const IDLE_CHOICES = [[1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [0, "Never"]];
 const PICKS = 30; // most results shown when choosing an item to link
@@ -88,6 +89,14 @@ button.item:hover { background:var(--secondary-background-color); }
 .act:disabled { opacity:.45; cursor:default; }
 .row > .act { margin-right:8px; }
 .actions { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; padding:0 8px 8px; }
+.sankey { padding:10px; overflow-x:auto; }
+.sankey svg { display:block; }
+.sankey path { fill:var(--primary-color); opacity:.28; }
+.sankey rect { fill:var(--primary-color); }
+.sankey text { fill:var(--primary-text-color); font-size:12px; paint-order:stroke; stroke:var(--card-background-color); stroke-width:3px; stroke-linejoin:round; }
+.sankey tspan { fill:var(--secondary-text-color); }
+.sankey [data-action] { cursor:pointer; }
+.sankey [data-action]:focus-visible text { text-decoration:underline; }
 .empty { color:var(--secondary-text-color); text-align:center; padding:24px; }
 .banner { border-left:4px solid var(--error-color, #db4437); margin-bottom:8px; overflow-wrap:anywhere; }
 dialog { border:0; border-radius:16px; padding:20px; width:min(520px, calc(100vw - 24px)); max-height:85vh;
@@ -172,7 +181,9 @@ class HomeboxPanel extends HTMLElement {
     this._instances = null;
     this._selected = localStorage.getItem("homebox.entry");
     try {
-      this._prefs = { ...PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY)) };
+      const saved = JSON.parse(localStorage.getItem(PREFS_KEY));
+      this._prefs = { ...PREFS, ...saved };
+      if (saved?.overview && !saved.known?.includes("sankey")) this._prefs.overview = [...saved.overview, "sankey"];
     } catch {
       this._prefs = { ...PREFS };
     }
@@ -460,6 +471,13 @@ class HomeboxPanel extends HTMLElement {
         this._toast("Saved for this screen");
       }
     });
+    // The chart's labels aren't real buttons, so Enter and space are handled here
+    this._main.addEventListener("keydown", (e) => {
+      const node = e.target.closest("g[data-action]");
+      if (!node || !["Enter", " "].includes(e.key)) return;
+      e.preventDefault();
+      this._action(node.dataset.action, node.dataset);
+    });
     this._main.addEventListener("input", (e) => e.target.closest("form.settings") && (this._settingsDirty = true));
     this._main.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -546,11 +564,77 @@ class HomeboxPanel extends HTMLElement {
       : "";
     const rest = [
       tiles && `<div class="tiles">${tiles}</div>`,
+      shown.has("sankey") ? this._sankey(data) : "",
       section("due", "Due now", due.map((m) => this._maintenanceRow(data, m))),
       section("expiring", "Warranties ending soon", data.expiring.map((id) => byId.get(id)).map((i) => this._itemRow(i, `Ends ${day(i.warranty)}`))),
       section("recent", "Recently changed", recent.map((i) => this._itemRow(i))),
     ].join("");
     return `${search}<div class="rest">${rest || (search ? "" : `<div class="empty">Nothing to show. Choose what goes here in Settings.</div>`)}</div>`;
+  }
+
+  // Items flowing into rooms, then into the tubs and bins inside them. A tree,
+  // so each branch gets its own band of the chart and nothing ever crosses
+  _sankey(data) {
+    const places = new Map(data.locations.map((l) => [l.id, { id: l.id, name: l.name, parent: l.parent, own: 0, count: 0, children: [] }]));
+    const top = { name: "All", count: 0, children: [] };
+    const loose = { name: "No location", count: 0, children: [] };
+    for (const item of data.items) {
+      const place = places.get(item.location_id);
+      if (place) place.own++;
+      else loose.count++;
+    }
+    for (const place of places.values()) {
+      (places.get(place.parent) || top).children.push(place);
+      for (let up = place; up; up = places.get(up.parent)) up.count += place.own;
+    }
+    if (loose.count) top.children.push(loose);
+    top.count = data.items.length;
+    if (!top.count || !places.size) return "";
+
+    const scale = Math.min(12, Math.max(0.5, 300 / top.count)); // pixels per item
+    const gap = 6;
+    const nodes = [];
+    const links = [];
+    let columns = 1;
+    // Returns the height the node and everything inside it takes up
+    const place = (node, depth, y) => {
+      node.depth = depth;
+      node.y = y;
+      node.height = Math.max(1, node.count * scale);
+      columns = Math.max(columns, depth + 1);
+      nodes.push(node);
+      let used = 0;
+      let out = 0; // how far down the node's own bar the next flow leaves
+      for (const child of node.children.filter((c) => c.count).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))) {
+        used += place(child, depth + 1, y + used) + gap;
+        links.push([node, child, out]);
+        out += child.count * scale;
+      }
+      return Math.max(node.height, 16, used - gap);
+    };
+    const height = place(top, 0, 0);
+
+    const bar = 10;
+    const first = 60; // the single "All" bar needs little room
+    const room = (this._main.clientWidth || 360) - 46;
+    const width = Math.max(125, Math.floor((room - first) / (columns - 1)));
+    const x = (depth) => (depth ? first + (depth - 1) * width : 0);
+    const letters = Math.floor((width - bar - 26) / 6);
+    const flows = links.map(([from, to, offset]) => {
+      const [a, b] = [x(from.depth) + bar, x(to.depth)];
+      const [m, y, t, h] = [(a + b) / 2, from.y + offset, to.y, to.count * scale];
+      return `<path d="M${a},${y}C${m},${y} ${m},${t} ${b},${t}V${t + h}C${m},${t + h} ${m},${y + h} ${a},${y + h}Z"/>`;
+    });
+    const marks = nodes.map((n) => {
+      const name = n.name.length > letters && n.depth ? `${n.name.slice(0, letters - 1)}…` : n.name;
+      const go = n.id ? ` data-action="place" data-id="${esc(n.id)}" tabindex="0" role="button"` : "";
+      const middle = n.y + Math.max(n.height, 14) / 2 + 4;
+      return `<g${go}><title>${esc(n.name)}: ${n.count} ${n.count === 1 ? "item" : "items"}</title>
+        <rect x="${x(n.depth)}" y="${n.y}" width="${bar}" height="${n.height}" rx="2"/>
+        <text x="${x(n.depth) + bar + 4}" y="${middle}">${esc(name)} <tspan>${n.count}</tspan></text></g>`;
+    });
+    const total = x(columns - 1) + width;
+    return `<h2>Items by location</h2><div class="card sankey"><svg width="${total}" height="${height + 4}" viewBox="0 -2 ${total} ${height + 4}" role="group" aria-label="Items by location">${flows.join("")}${marks.join("")}</svg></div>`;
   }
 
   _options(list, selected, any, label = "name") {

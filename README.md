@@ -12,6 +12,7 @@ Your [Homebox](https://homebox.software/) inventory inside Home Assistant, with 
   - Choose what the overview shows and where prices appear; by default only in Manage. Cards with
     nothing to count are hidden.
   - Add, edit and delete items, including their custom fields.
+  - A Sankey chart on the overview of items by room and the tubs or bins inside; tap one to list it.
   - Items open read-only; **Edit** changes them.
   - **Open device** goes from a linked item to the device's Home Assistant page (admins).
   - **Open in Homebox** goes from any item to its page in Homebox.
