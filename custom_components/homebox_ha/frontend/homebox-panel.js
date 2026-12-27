@@ -122,9 +122,25 @@ video.camera { display:block; width:100%; max-height:45vh; background:#000; bord
 .settings label > input:not([type=checkbox]), .settings label > select { display:block; width:100%; margin-top:4px; font-size:15px; }
 .settings label.check { display:flex; gap:10px; align-items:center; min-height:40px; font-size:15px; color:var(--primary-text-color); }
 .settings label.check input { width:20px; min-height:20px; }
-.details { display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:12px 0; }
-.details dt { color:var(--secondary-text-color); }
-.details dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.view .photos { margin:-4px 0 14px; scroll-snap-type:x mandatory; }
+.view .photos img { height:auto; max-height:220px; max-width:100%; margin:0 auto; flex:none; border-radius:12px; scroll-snap-align:center; }
+.view h3 { font-size:22px; margin:0; text-align:center; }
+.view h4 { margin:20px 0 6px; font-size:13px; font-weight:500; color:var(--secondary-text-color); }
+.where { text-align:center; color:var(--secondary-text-color); margin-top:2px; }
+.chips { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; margin-top:10px; }
+.chips span { font-size:12px; padding:3px 10px; border-radius:12px; background:var(--secondary-background-color); }
+.links { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+.links .act { flex:1 1 auto; justify-content:center; margin:0; padding:6px 8px; font-size:14px; }
+.about { margin:16px 0 0; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; }
+.details { display:grid; grid-template-columns:1fr 1fr; gap:1px; margin:16px 0 0; overflow:hidden;
+  background:var(--divider-color); border:1px solid var(--divider-color); border-radius:12px; }
+.details div { background:var(--card-background-color); padding:9px 12px; min-width:0; }
+.details .wide, .details div:last-child:nth-child(odd) { grid-column:1 / -1; }
+.details dt { color:var(--secondary-text-color); font-size:12px; }
+.details dd { margin:2px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.view .buttons { position:sticky; bottom:-20px; margin:20px -20px -20px; padding:12px 20px;
+  background:var(--card-background-color); border-top:1px solid var(--divider-color); }
+.view .buttons .act { flex:1; }
 .photos { display:flex; gap:8px; overflow-x:auto; }
 .photos img { height:110px; border-radius:8px; }
 .buttons { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-top:16px; }
@@ -724,12 +740,13 @@ class HomeboxPanel extends HTMLElement {
 
   // --------------------------------------------------------------- dialogs
 
-  _open(title, body, submit, label = "Save") {
+  _open(title, body, submit, label = "Save", view = "") {
     const d = this._dialog;
     this._stopCamera();
-    d.innerHTML = `<form><h3>${esc(title)}</h3>${body}<div class="buttons">
+    d.className = view ? "view" : "";
+    d.innerHTML = `<form>${view ? "" : `<h3>${esc(title)}</h3>`}${body}<div class="buttons">
       <button type="button" class="act" data-action="close">${submit ? "Cancel" : "Close"}</button>
-      ${submit ? `<button class="act solid">${label}</button>` : ""}</div></form>`;
+      ${submit ? `<button class="act solid">${label}</button>` : ""}${view}</div></form>`;
     d.querySelector("form").addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!submit) return;
@@ -755,9 +772,7 @@ class HomeboxPanel extends HTMLElement {
     }
     const fields = (item.fields || []).filter((f) => f.name !== "Home Assistant");
     const details = [
-      ["Location", item.location && this._locationName(item.location.id)],
-      ["Type", item.entityType?.name],
-      ["Quantity", item.quantity],
+      ["Quantity", item.quantity === 1 ? "" : item.quantity],
       ["Price each", item.purchasePrice && this._priced("details") ? this._money(item.purchasePrice) : ""],
       ["Bought on", realDate(item.purchaseDate) && day(realDate(item.purchaseDate))],
       ["Bought from", item.purchaseFrom],
@@ -766,25 +781,31 @@ class HomeboxPanel extends HTMLElement {
       ["Serial number", item.serialNumber],
       ["Warranty", item.lifetimeWarranty ? "Lifetime" : realDate(item.warrantyExpires) && `Ends ${day(realDate(item.warrantyExpires))}`],
       ["Insured", item.insured ? "Yes" : ""],
-      ["Tags", (item.tags || []).map((t) => t.name).join(", ")],
       ...fields.filter((f) => f.type !== "time").map((f) =>
         [f.name, f.type === "boolean" ? (f.booleanValue ? "Yes" : "No") : f.type === "number" ? f.numberValue : f.textValue]),
-      ["Description", item.description],
-      ["Notes", item.notes],
     ].filter(([, value]) => value !== "" && value !== null && value !== undefined && value !== false);
     const photos = item.photos.length
       ? `<div class="photos">${item.photos.map((p) => `<img alt="Photo" data-photo="${esc(item.id)}/${esc(p)}">`).join("")}</div>`
       : "";
+    const where = [item.location && this._locationName(item.location.id), item.entityType?.name].filter(Boolean).join(" · ");
+    const tags = (item.tags || []).map((t) => `<span>${esc(t.name)}</span>`).join("");
     const readOnly = { ...data, allow_edits: false, can_edit: false };
+    // Photos are already shown above, so there is nothing to download
+    const files = (item.attachments || []).filter((a) => a.type !== "photo");
     this._open(
       item.name,
-      `${photos}<dl class="details">${details.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
-      ${item.attachments?.length ? this._documents(readOnly, item) : ""}${this._itemMaintenance(readOnly, item)}
-      <div class="actions">
-        ${this._openDevice(item.device_id)}
-        ${this._openInHomebox(item.id)}
-        ${data.allow_edits ? `<button type="button" class="act solid" data-action="edit-item" data-id="${esc(item.id)}">Edit</button>` : ""}
-        <button type="button" class="act" data-action="qr" data-id="${esc(item.id)}">QR label</button></div>`
+      `${photos}<h3>${esc(item.name)}</h3>${where ? `<div class="where">${esc(where)}</div>` : ""}
+      ${tags ? `<div class="chips">${tags}</div>` : ""}
+      <div class="links">${this._openDevice(item.device_id)}${this._openInHomebox(item.id)}
+        <button type="button" class="act" data-action="qr" data-id="${esc(item.id)}">QR label</button></div>
+      ${item.description ? `<p class="about">${esc(item.description)}</p>` : ""}
+      ${details.length ? `<dl class="details">${details.map(([label, value]) =>
+        `<div${String(value).length > 22 ? ' class="wide"' : ""}><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : ""}
+      ${item.notes ? `<h4>Notes</h4><p class="about" style="margin:0">${esc(item.notes)}</p>` : ""}
+      ${files.length ? this._documents(readOnly, { ...item, attachments: files }) : ""}${this._itemMaintenance(readOnly, item)}`,
+      null,
+      "",
+      data.allow_edits ? `<button type="button" class="act solid" data-action="edit-item" data-id="${esc(item.id)}">Edit</button>` : " "
     );
     this._fillPhotos(this._dialog);
     this._item = item;
@@ -909,7 +930,7 @@ class HomeboxPanel extends HTMLElement {
           <label>File<input type="file" data-item="${esc(item.id)}"></label></div>
          <button type="button" class="act" data-action="add-link" data-id="${esc(item.id)}">Add a web link</button>`
       : "";
-    return `<h4>Documents and photos</h4>${rows.length ? `<div class="dialog-list">${rows.join("")}</div>` : ""}${add}`;
+    return `<h4>${data.allow_edits ? "Documents and photos" : "Documents"}</h4>${rows.length ? `<div class="dialog-list">${rows.join("")}</div>` : ""}${add}`;
   }
 
   _itemMaintenance(data, item) {

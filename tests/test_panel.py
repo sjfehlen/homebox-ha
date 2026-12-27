@@ -196,7 +196,7 @@ def open_panel(playwright):
                 return {
                     "id": found["id"], "name": found["name"], "quantity": 1,
                     "purchasePrice": 0, "tags": [], "photos": [],
-                    "attachments": [{"id": "a", "title": "Manual", "type": "manual"}],
+                    "attachments": [{"id": "a", "title": "Manual", "type": "manual"}, {"id": "p", "title": "drill.jpg", "type": "photo"}],
                     "location": {"id": GARAGE, "name": "Garage"},
                     "device_id": "tv" if found["id"] == DRILL else None,
                 }  # fmt: skip
@@ -447,7 +447,7 @@ def test_view_then_edit(open_panel):
     open_item(page, "Cordless drill")
     assert page.locator("dialog :is(input, select, textarea)").count() == 0
     # The maintenance row opens the item itself; nothing here changes anything
-    assert dialog_actions(page) == ["download", "item", "open-device", "edit-item", "qr", "close"]
+    assert dialog_actions(page) == ["open-device", "qr", "download", "item", "close", "edit-item"]
     page.get_by_role("button", name="Edit", exact=True).click()
     name = page.locator('dialog input[name="name"]')
     sync_api.expect(name).to_have_value("Cordless drill")
@@ -469,7 +469,7 @@ def test_view_without_editing(open_panel):
     page = open_panel(edits=False)
     open_item(page, "Cordless drill")
     assert page.locator("dialog :is(input, select, textarea)").count() == 0
-    assert dialog_actions(page) == ["download", "item", "open-device", "qr", "close"]
+    assert dialog_actions(page) == ["open-device", "qr", "download", "item", "close"]
     page.get_by_role("button", name="QR label").click()
     sync_api.expect(page.locator("dialog .qr")).to_be_visible()
     sync_api.expect(page.locator("dialog p.sub")).to_have_text("Garage")
@@ -484,7 +484,7 @@ def test_find_mode_is_read_only(open_panel):
     page.locator('.results button[data-action="item"]').click()
     title(page, "Cordless drill")
     # Nothing here changes anything; maintenance is still ticked off under Upkeep
-    assert dialog_actions(page) == ["download", "item", "open-device", "qr", "close"]
+    assert dialog_actions(page) == ["open-device", "qr", "download", "item", "close"]
     page.get_by_role("button", name="Close").click()
     page.get_by_role("button", name="Manage").click()
     sync_api.expect(page.locator('nav button[data-tab="devices"]')).to_be_visible()
